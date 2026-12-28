@@ -1,0 +1,93 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Taketwo.MainWindow"
+        Title="Taketwo" Icon="avares://Taketwo/Assets/icon.ico" Width="500" SizeToContent="Height" CanResize="False" WindowStartupLocation="CenterScreen">
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <Panel>
+    <!-- Choose and record -->
+    <StackPanel Name="Setup">
+      <Border Background="{DynamicResource Desk}" Padding="20,16,20,18">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="*,*,*,*">
+            <RadioButton Name="ModeFull" Classes="mode" GroupName="mode" Content="Full screen"/>
+            <RadioButton Name="ModeMonitor" Classes="mode" GroupName="mode" Grid.Column="1" Content="Monitor"/>
+            <RadioButton Name="ModeWindow" Classes="mode" GroupName="mode" Grid.Column="2" Content="Window"/>
+            <RadioButton Name="ModeArea" Classes="mode" GroupName="mode" Grid.Column="3" Content="Area"/>
+          </Grid>
+          <Panel Height="206">
+            <Canvas Name="Map" Width="460" Height="206"/>
+            <ListBox Name="WindowList" IsVisible="False" Padding="0"/>
+            <TextBlock Name="NoWindows" Classes="quiet" IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center" Text="No windows are open. Open the one you want to record."/>
+          </Panel>
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+            <TextBlock Name="TargetText" Classes="quiet" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <Button Name="AreaButton" Classes="link" IsVisible="False" Content="Choose area"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+      <StackPanel Margin="20,16,20,20" Spacing="14">
+        <Grid ColumnDefinitions="*,10,*,10,*">
+          <ToggleButton Name="CursorTile" Classes="tile"><StackPanel Orientation="Horizontal" Spacing="9"><Path Data="{StaticResource CursorIcon}"/><TextBlock Text="Cursor" FontWeight="SemiBold"/></StackPanel></ToggleButton>
+          <ToggleButton Name="SoundTile" Classes="tile" Grid.Column="2"><StackPanel Orientation="Horizontal" Spacing="9"><Path Data="{StaticResource SoundIcon}"/><TextBlock Text="PC sound" FontWeight="SemiBold"/></StackPanel></ToggleButton>
+          <ToggleButton Name="MicTile" Classes="tile" Grid.Column="4"><StackPanel Orientation="Horizontal" Spacing="9"><Path Data="{StaticResource MicIcon}"/><TextBlock Text="Microphone" FontWeight="SemiBold"/></StackPanel></ToggleButton>
+        </Grid>
+        <ComboBox Name="MicPick" IsVisible="False"/>
+        <Grid ColumnDefinitions="*,10,*,10,*">
+          <StackPanel Spacing="4"><TextBlock Classes="quiet" Text="Save as"/><ComboBox Name="FormatPick"/></StackPanel>
+          <StackPanel Spacing="4" Grid.Column="2"><TextBlock Classes="quiet" Text="Quality"/><ComboBox Name="QualityPick"/></StackPanel>
+          <StackPanel Spacing="4" Grid.Column="4"><TextBlock Classes="quiet" Text="Frame rate"/><ComboBox Name="FpsPick"/></StackPanel>
+        </Grid>
+        <TextBlock Name="FormatHint" Classes="quiet" TextWrapping="Wrap"/>
+        <Button Name="RecordButton" Classes="rec" Height="52" HorizontalAlignment="Stretch" Content="Start recording"/>
+        <TextBlock Name="Problem" IsVisible="False" TextWrapping="Wrap" Foreground="{DynamicResource SystemErrorTextColor}" FontWeight="SemiBold"/>
+        <TextBlock Name="KeysHint" Classes="quiet" HorizontalAlignment="Center" TextAlignment="Center" Text="Ctrl+Shift+F9 starts and stops from anywhere.&#10;Ctrl+Shift+F8 picks an area to record."/>
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Name="FolderText" Classes="quiet" VerticalAlignment="Center" TextTrimming="PrefixCharacterEllipsis"/>
+          <Button Name="FolderButton" Classes="link" Grid.Column="1" Content="Change folder"/>
+        </Grid>
+        <Border BorderBrush="{DynamicResource Edge}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+          <StackPanel Spacing="8">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Name="UpdateText" Classes="quiet" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <Button Name="UpdateButton" Classes="link" Grid.Column="1" Content="Check for updates"/>
+          </Grid>
+          <StackPanel Name="KeyPanel" IsVisible="False" Spacing="8">
+            <Grid ColumnDefinitions="*,8,Auto">
+              <TextBox Name="KeyBox" PasswordChar="•" Watermark="Paste your GitHub key" CornerRadius="6"/>
+              <Button Name="KeySave" Classes="plain" Grid.Column="2" Content="Save key"/>
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="quiet" TextWrapping="Wrap" Text="It needs read-only Contents access to taketwo."/>
+              <Button Name="KeyPage" Classes="link" Grid.Column="1" Content="Make one on GitHub"/>
+            </Grid>
+          </StackPanel>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </StackPanel>
+
+    <!-- Finished -->
+    <StackPanel Name="Done" IsVisible="False">
+      <Border Background="{DynamicResource Desk}" Padding="20" Height="250">
+        <Border CornerRadius="6" ClipToBounds="True" HorizontalAlignment="Center" VerticalAlignment="Center"><Image Name="StillImage" MaxHeight="210" MaxWidth="460"/></Border>
+      </Border>
+      <StackPanel Margin="20,16,20,20" Spacing="14">
+        <StackPanel Spacing="3">
+          <TextBlock Name="DoneTitle" Classes="title"/>
+          <TextBlock Name="DoneText" Classes="quiet" TextWrapping="Wrap"/>
+          <TextBlock Name="DoneNote" IsVisible="False" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+        <Grid Name="Busy" ColumnDefinitions="*,Auto"><ProgressBar Name="Progress" Maximum="1" Height="8" CornerRadius="4" VerticalAlignment="Center"/><Button Name="CancelButton" Classes="link" Grid.Column="1" Margin="12,0,0,0" Content="Cancel"/></Grid>
+        <WrapPanel Name="FileButtons" ItemSpacing="8" LineSpacing="8">
+          <Button Name="PlayButton" Classes="plain" Content="Play"/>
+          <Button Name="ShowButton" Classes="plain" Content="Show in folder"/>
+          <Button Name="CopyButton" Classes="plain" Content="Copy file"/>
+        </WrapPanel>
+        <StackPanel Spacing="8">
+          <TextBlock Classes="quiet" Text="Save a copy in another format"/>
+          <WrapPanel Name="FormatChips" ItemSpacing="6" LineSpacing="6"/>
+        </StackPanel>
+        <Button Name="AgainButton" Classes="rec" Height="52" HorizontalAlignment="Stretch" Content="New recording"/>
+      </StackPanel>
+    </StackPanel>
+  </Panel>
+  </ScrollViewer>
+</Window>

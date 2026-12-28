@@ -1,0 +1,40 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Read version
+        id: v
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Taketwo.csproj)).SelectSingleNode('//Version').InnerText
+          $found = gh release list --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "new=$(-not (@($found) -contains "v$version"))" >> $env:GITHUB_OUTPUT
+      - name: Build
+        run: dotnet publish Taketwo.csproj -c Release -o out
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item package/Taketwo -ItemType Directory -Force | Out-Null
+          Copy-Item out/Taketwo.exe, README.txt package/Taketwo/
+          Set-Content package/Taketwo/version.txt '${{ steps.v.outputs.version }}'
+          Compress-Archive package/Taketwo Taketwo.zip
+      - name: Publish
+        if: steps.v.outputs.new == 'True'
+        shell: pwsh
+        run: gh release create 'v${{ steps.v.outputs.version }}' Taketwo.zip --target '${{ github.sha }}' --title 'Taketwo ${{ steps.v.outputs.version }}' --generate-notes

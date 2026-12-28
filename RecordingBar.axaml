@@ -1,0 +1,14 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Taketwo.RecordingBar"
+        Title="Taketwo, recording" Icon="avares://Taketwo/Assets/icon.ico" Width="370" Height="62" CanResize="False" Topmost="True" SystemDecorations="BorderOnly" ShowActivated="False" WindowStartupLocation="Manual">
+    <Border Name="Live" Padding="16,12" Background="{DynamicResource Sheet}">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto,8,Auto">
+        <Ellipse Name="Dot" Width="14" Height="14" Fill="{StaticResource Rec}" VerticalAlignment="Center"/>
+        <TextBlock Name="Clock" Grid.Column="1" Margin="10,0,0,0" MinWidth="76" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" Text="0:00"/>
+        <Border Name="Meter" Grid.Column="2" Height="6" Width="56" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="3" Background="{DynamicResource Edge}" ClipToBounds="True">
+          <Border Name="MeterFill" HorizontalAlignment="Left" Width="0" CornerRadius="3" Background="{DynamicResource Signal}"/>
+        </Border>
+        <Button Name="PauseButton" Grid.Column="3" Classes="plain" Content="Pause" MinWidth="82" HorizontalContentAlignment="Center"/>
+        <Button Name="StopButton" Grid.Column="5" Classes="rec" FontSize="14" Padding="20,8" Content="Stop"/>
+      </Grid>
+    </Border>
+</Window>
