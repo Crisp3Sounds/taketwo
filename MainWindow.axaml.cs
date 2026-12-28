@@ -48,7 +48,7 @@ public partial class MainWindow : Window
         FormatPick.ItemsSource = Format.All; FormatPick.SelectedItem = Format.Get(settings.Format);
         QualityPick.ItemsSource = new[] { "Small file", "Balanced", "High" }; QualityPick.SelectedIndex = settings.Quality;
         FpsPick.ItemsSource = Settings.Rates.Select(r => r + " fps").ToList(); FpsPick.SelectedIndex = Array.IndexOf(Settings.Rates, settings.Fps);
-        CursorTile.IsChecked = settings.Cursor; SoundTile.IsChecked = settings.SystemSound; MicTile.IsChecked = settings.Microphone;
+        CursorTile.IsChecked = settings.Cursor; SoundTile.IsChecked = settings.SystemSound; MicTile.IsChecked = settings.Microphone; CopyCheck.IsChecked = settings.CopyWhenDone;
         (settings.Mode switch { "monitor" => ModeMonitor, "window" => ModeWindow, "area" => ModeArea, _ => ModeFull }).IsChecked = true;
         loading = false;
 
@@ -60,6 +60,7 @@ public partial class MainWindow : Window
         CancelButton.Click += (_, _) => exporting?.Cancel();
         PlayButton.Click += (_, _) => Open(savedFile!);
         ShowButton.Click += (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{savedFile}\""); } catch (Exception e) { Log.Write(e.Message); } };
+        CopyCheck.IsCheckedChanged += (_, _) => { if (loading) return; settings.CopyWhenDone = CopyCheck.IsChecked == true; settings.Save(); };
         CopyButton.Click += async (_, _) => await CopyFile();
         UpdateButton.Click += async (_, _) => { if (update is not null) await InstallUpdate(); else if (needsKey) { KeyPanel.IsVisible = true; KeyBox.Focus(); } else await CheckForUpdate(true); };
         KeyPage.Click += (_, _) => Open(Updater.KeyPage);
@@ -336,7 +337,12 @@ public partial class MainWindow : Window
         DoneTitle.Text = title ?? "Recording finished"; DoneText.Text = Length(t.Seconds);
         foreach (Button b in FormatChips.Children) b.IsVisible = t.HasAudio || !((Format)b.Tag!).AudioOnly;
         StillImage.Source = await Still(t.Master);
-        if (title is null) await Export(Format.Get(settings.Format)); else SetBusy(false);
+        if (title is null)
+        {
+            await Export(Format.Get(settings.Format));
+            if (settings.CopyWhenDone && savedFile is not null) DoneText.Text += await PutOnClipboard() ? "\nCopied. Paste it anywhere with Ctrl+V." : "\nIt couldn't be copied. Press Copy file to try again.";
+        }
+        else SetBusy(false);
         if (closeWhenDone) Quit();
     }
 
@@ -386,9 +392,25 @@ public partial class MainWindow : Window
 
     async Task CopyFile()
     {
-        if (savedFile is null || Clipboard is not { } c || await StorageProvider.TryGetFileFromPathAsync(new Uri(savedFile)) is not { } f) return;
-        await c.SetFilesAsync([f]);
-        var b = CopyButton; b.Content = "Copied"; await Task.Delay(1500); b.Content = "Copy file";
+        var b = CopyButton; b.Content = await PutOnClipboard() ? "Copied" : "Try again"; await Task.Delay(1500); b.Content = "Copy file";
+    }
+
+    /// <summary>Copies the saved file itself, as if you had pressed Ctrl+C on it in its folder.</summary>
+    async Task<bool> PutOnClipboard()
+    {
+        if (savedFile is null || Clipboard is not { } c) return false;
+        for (var tries = 0; ; tries++)
+            try
+            {
+                if (await StorageProvider.TryGetFileFromPathAsync(savedFile) is not { } f) return false;
+                await c.SetFilesAsync([f]); await c.FlushAsync(); // Windows keeps its own copy, so it still pastes after Taketwo quits
+                return true;
+            }
+            catch (Exception e)
+            {
+                if (tries >= 5) { Log.Write("Copy: " + e.Message); return false; }
+                await Task.Delay(150); // another program is using the clipboard
+            }
     }
 
     static void Open(string file) { try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); } catch (Exception e) { Log.Write("Open: " + e.Message); } }
@@ -495,7 +517,8 @@ public partial class MainWindow : Window
         if (Area is { } last) items.Add(new($"Record last area, {last.Width} × {last.Height}", () => StartRecording(CaptureTarget.Part(last, screens)), Enabled: ready));
         items.AddRange([divider,
             new("Cursor", () => CursorTile.IsChecked = !settings.Cursor, settings.Cursor), new("PC sound", () => SoundTile.IsChecked = !settings.SystemSound, settings.SystemSound),
-            new("Microphone", () => MicTile.IsChecked = !settings.Microphone, settings.Microphone), divider,
+            new("Microphone", () => MicTile.IsChecked = !settings.Microphone, settings.Microphone),
+            new("Copy when finished", () => CopyCheck.IsChecked = !settings.CopyWhenDone, settings.CopyWhenDone), divider,
             new("Open Taketwo", ComeForward),
             update is { } u ? new($"Update to {u.Version}", () => { ComeForward(); _ = InstallUpdate(); }, Enabled: ready && !updating) : new("Check for updates", () => { ComeForward(); _ = CheckForUpdate(true); }, Enabled: !updating), new("Open recordings folder", () => { try { Directory.CreateDirectory(settings.Folder); } catch { } Open(settings.Folder); }), divider, new("Quit", Quit)]);
         return items;

@@ -36,6 +36,7 @@
           <StackPanel Spacing="4" Grid.Column="4"><TextBlock Classes="quiet" Text="Frame rate"/><ComboBox Name="FpsPick"/></StackPanel>
         </Grid>
         <TextBlock Name="FormatHint" Classes="quiet" TextWrapping="Wrap"/>
+        <CheckBox Name="CopyCheck" Content="Copy the file when finished, ready to paste"/>
         <Button Name="RecordButton" Classes="rec" Height="52" HorizontalAlignment="Stretch" Content="Start recording"/>
         <TextBlock Name="Problem" IsVisible="False" TextWrapping="Wrap" Foreground="{DynamicResource SystemErrorTextColor}" FontWeight="SemiBold"/>
         <TextBlock Name="KeysHint" Classes="quiet" HorizontalAlignment="Center" TextAlignment="Center" Text="Ctrl+Shift+F9 starts and stops from anywhere.&#10;Ctrl+Shift+F8 picks an area to record."/>

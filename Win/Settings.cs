@@ -8,6 +8,8 @@ public sealed class Settings
     /// <summary>Last chosen area: left, top, width, height in screen pixels.</summary>
     public int[]? Area { get; set; }
     public bool TrayHintShown { get; set; }
+    /// <summary>Put each finished recording on the clipboard, ready to paste into a chat.</summary>
+    public bool CopyWhenDone { get; set; } = true;
     public string Mode { get; set; } = "full";
     public bool Cursor { get; set; } = true;
     public bool SystemSound { get; set; } = true;
