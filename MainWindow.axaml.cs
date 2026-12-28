@@ -32,7 +32,7 @@ public partial class MainWindow : Window
     }
 
     readonly Settings settings = Settings.Load();
-    readonly DispatcherTimer thumbs; Tray? tray; bool quitting, updating, needsKey, picking; AreaFrame? areaFrame; Update? update; DateTime lastCheck; RecordingBar? bar;
+    readonly DispatcherTimer thumbs; Tray? tray; bool quitting, updating, picking; AreaFrame? areaFrame; Update? update; DateTime lastCheck; RecordingBar? bar;
     readonly Dictionary<nint, Image> screenImages = [];
     List<MonitorTarget> monitors = []; nint pickedMonitor; List<(string Id, string Name)> mics = [];
     Recorder? recorder; Take? take; string? savedFile; bool starting, loading = true, closeWhenDone, exported, thumbsBusy; CancellationTokenSource? exporting;
@@ -62,9 +62,7 @@ public partial class MainWindow : Window
         ShowButton.Click += (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{savedFile}\""); } catch (Exception e) { Log.Write(e.Message); } };
         CopyCheck.IsCheckedChanged += (_, _) => { if (loading) return; settings.CopyWhenDone = CopyCheck.IsChecked == true; settings.Save(); };
         CopyButton.Click += async (_, _) => await CopyFile();
-        UpdateButton.Click += async (_, _) => { if (update is not null) await InstallUpdate(); else if (needsKey) { KeyPanel.IsVisible = true; KeyBox.Focus(); } else await CheckForUpdate(true); };
-        KeyPage.Click += (_, _) => Open(Updater.KeyPage);
-        KeySave.Click += async (_, _) => await SaveKey();
+        UpdateButton.Click += async (_, _) => { if (update is not null) await InstallUpdate(); else await CheckForUpdate(true); };
         AreaButton.Click += async (_, _) => await PickArea();
         FolderButton.Click += async (_, _) => await PickFolder();
         foreach (var f in Format.All)
@@ -460,20 +458,13 @@ public partial class MainWindow : Window
     {
         if (updating || !UpdateButton.IsEnabled) return;
         lastCheck = DateTime.Now; UpdateButton.IsEnabled = false; if (asked) ShowVersion("Checking…");
-        var (found, problem, key) = await Updater.Check(); update = found; needsKey = key && found is null; UpdateButton.IsEnabled = true;
-        UpdateButton.Content = needsKey && asked ? "Add key" : "Check for updates"; if (!asked) needsKey = false;
+        var (found, problem) = await Updater.Check(); update = found; UpdateButton.IsEnabled = true;
+        UpdateButton.Content = "Check for updates";
         if (found is not null)
         {
             ShowVersion($"Taketwo {found.Version} is ready" + (found.LocalZip is { } z ? $" ({Path.GetFileName(z)} in Downloads)" : "")); UpdateButton.Content = "Update now";
         }
         else if (asked) ShowVersion(problem ?? $"Taketwo {Updater.Current} is the latest version");
-    }
-
-    async Task SaveKey()
-    {
-        if (string.IsNullOrWhiteSpace(KeyBox.Text)) return;
-        try { Updater.SaveKey(KeyBox.Text); } catch (Exception e) { Log.Write("Saving key: " + e.Message); ShowVersion("The key couldn't be saved"); return; }
-        KeyBox.Text = ""; KeyPanel.IsVisible = false; await CheckForUpdate(true);
     }
 
     async Task InstallUpdate()

@@ -50,16 +50,6 @@
             <TextBlock Name="UpdateText" Classes="quiet" VerticalAlignment="Center" TextWrapping="Wrap"/>
             <Button Name="UpdateButton" Classes="link" Grid.Column="1" Content="Check for updates"/>
           </Grid>
-          <StackPanel Name="KeyPanel" IsVisible="False" Spacing="8">
-            <Grid ColumnDefinitions="*,8,Auto">
-              <TextBox Name="KeyBox" PasswordChar="•" Watermark="Paste your GitHub key" CornerRadius="6"/>
-              <Button Name="KeySave" Classes="plain" Grid.Column="2" Content="Save key"/>
-            </Grid>
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Classes="quiet" TextWrapping="Wrap" Text="It needs read-only Contents access to taketwo."/>
-              <Button Name="KeyPage" Classes="link" Grid.Column="1" Content="Make one on GitHub"/>
-            </Grid>
-          </StackPanel>
           </StackPanel>
         </Border>
       </StackPanel>

@@ -12,8 +12,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
       - name: Read version
@@ -32,6 +32,8 @@ jobs:
         run: |
           New-Item package/Taketwo -ItemType Directory -Force | Out-Null
           Copy-Item out/Taketwo.exe, README.txt package/Taketwo/
+          Copy-Item LICENSE package/Taketwo/LICENSE.txt
+          Copy-Item THIRD-PARTY.md package/Taketwo/THIRD-PARTY.txt
           Set-Content package/Taketwo/version.txt '${{ steps.v.outputs.version }}'
           Compress-Archive package/Taketwo Taketwo.zip
       - name: Publish

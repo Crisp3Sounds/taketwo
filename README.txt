@@ -15,5 +15,6 @@ The X button hides Taketwo there. Choose Quit in that menu to close it.
 Recordings go to Videos\Taketwo unless you change the folder.
 If something goes wrong, details are in %LOCALAPPDATA%\Taketwo\log.txt
 
-Video encoding uses FFmpeg 9.0.2 (GPL, ffmpeg.org; build from gyan.dev).
-Typeface: Hanken Grotesk (SIL Open Font License).
+Taketwo is free software under the GNU General Public License, version 3 or
+later. See LICENSE.txt, and THIRD-PARTY.txt for FFmpeg and the other parts.
+Source code: https://github.com/Crisp3Sounds/taketwo

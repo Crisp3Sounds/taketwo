@@ -11,7 +11,7 @@ using System.Text.Json;
 namespace Taketwo.Win;
 
 /// <summary>A newer version, either published on GitHub or already sitting in Downloads.</summary>
-public sealed record Update(Version Version, string? Url, string? Sha256, long Size, string? LocalZip);
+public sealed record Update(Version Version, string? Url, string? Sha256, long Size, string? LocalZip, string? Key = null);
 
 public static class Updater
 {
@@ -22,50 +22,39 @@ public static class Updater
 #endif
     const string Package = "Taketwo.zip", Program = "Taketwo.exe";
     static readonly string Staging = Path.Combine(Ffmpeg.Home, "update"), KeyFile = Path.Combine(Ffmpeg.Home, "github.key");
-    public const string KeyPage = "https://github.com/settings/personal-access-tokens/new";
 
-    /// <summary>The read-only GitHub key for the private repository, encrypted so only this Windows account can read it.</summary>
+    /// <summary>A GitHub key saved by versions 1.2.0 and 1.2.1. Only used if the repository can't be seen without one.</summary>
     static string? Key()
     {
         try { return File.Exists(KeyFile) ? Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(KeyFile), null, DataProtectionScope.CurrentUser)) : null; }
         catch (Exception e) { Log.Write("GitHub key could not be read: " + e.Message); return null; }
     }
 
-    public static void SaveKey(string key)
-    {
-        Directory.CreateDirectory(Ffmpeg.Home);
-        File.WriteAllBytes(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(key.Trim()), null, DataProtectionScope.CurrentUser));
-    }
-
     public static Version Current { get; } = Trim(typeof(Updater).Assembly.GetName().Version!);
     static Version Trim(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build));
     static Version? Parse(string? s) => Version.TryParse(s?.Trim().TrimStart('v', 'V'), out var v) ? Trim(v) : null;
 
-    static HttpClient Client()
+    static HttpClient Client(string? key = null)
     {
         var c = new HttpClient { Timeout = Timeout.InfiniteTimeSpan }; c.DefaultRequestHeaders.UserAgent.ParseAdd("Taketwo/" + Current);
         // .NET drops this header when GitHub redirects the download to its file storage, so the key only ever goes to GitHub's API.
-        if (Key() is { Length: > 0 } key) c.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        if (key is not null) c.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
         return c;
     }
 
     /// <returns>The newest update found, and a plain sentence when GitHub could not answer.</returns>
-    public static async Task<(Update? Update, string? Problem, bool NeedsKey)> Check()
+    public static async Task<(Update? Update, string? Problem)> Check()
     {
-        var local = await Task.Run(InDownloads); Update? online = null; string? problem = null; var needsKey = false;
+        var local = await Task.Run(InDownloads); Update? online = null; string? problem = null;
         try
         {
-            using var c = Client(); using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            using var r = await c.GetAsync(Repo + "/releases/latest", limit.Token);
-            var hasKey = c.DefaultRequestHeaders.Authorization is not null;
-            if (r.StatusCode is HttpStatusCode.Unauthorized) { problem = "GitHub no longer accepts your key. Add a new one"; needsKey = true; }
-            else if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden)
-            {
-                // GitHub also answers "not found" for a private repository it won't show you, so ask about the repository itself.
-                using var repo = hasKey ? await c.GetAsync(Repo, limit.Token) : null;
-                if (repo?.IsSuccessStatusCode == true) problem = "No updates have been published yet";
-                else { needsKey = true; problem = hasKey ? "Your GitHub key can't see the taketwo repository" : "Add a GitHub key to get updates online"; }
-            }
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20)); string? key = null;
+            async Task<HttpResponseMessage> Ask() { using var c = Client(key); return await c.GetAsync(Repo + "/releases/latest", limit.Token); }
+            var r = await Ask();
+            if (r.StatusCode == HttpStatusCode.NotFound && Key() is { Length: > 0 } saved) { r.Dispose(); key = saved; r = await Ask(); }
+            using var answer = r;
+            if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Unauthorized) problem = "No updates are available online right now";
+            else if (r.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests) problem = "GitHub is busy. Try again in an hour";
             else
             {
                 r.EnsureSuccessStatusCode();
@@ -75,13 +64,13 @@ public static class Updater
                         if (a.GetProperty("name").GetString() == Package)
                         {
                             var url = a.GetProperty("url").GetString()!; var digest = a.TryGetProperty("digest", out var d) ? d.GetString() : null;
-                            if (url.StartsWith(Repo + "/releases/assets/", StringComparison.OrdinalIgnoreCase) && digest?.StartsWith("sha256:") == true) online = new(v, url, digest[7..], a.GetProperty("size").GetInt64(), null);
+                            if (url.StartsWith(Repo + "/releases/assets/", StringComparison.OrdinalIgnoreCase) && digest?.StartsWith("sha256:") == true) online = new(v, url, digest[7..], a.GetProperty("size").GetInt64(), null, key);
                             else Log.Write($"Update {v} ignored: unexpected address or no checksum.");
                         }
             }
         }
         catch (Exception e) { Log.Write("Update check: " + e.Message); problem = "Couldn't reach GitHub to check for updates"; }
-        return local is not null && (online is null || local.Version >= online.Version) ? (local, null, false) : (online, online is null ? problem : null, needsKey);
+        return local is not null && (online is null || local.Version >= online.Version) ? (local, null) : (online, online is null ? problem : null);
     }
 
     static Update? InDownloads()
@@ -114,7 +103,7 @@ public static class Updater
         Directory.CreateDirectory(Staging); var zip = u.LocalZip ?? Path.Combine(Staging, Package);
         if (u.Url is not null)
         {
-            using var c = Client(); c.DefaultRequestHeaders.Accept.ParseAdd("application/octet-stream"); // the file, not its description
+            using var c = Client(u.Key); c.DefaultRequestHeaders.Accept.ParseAdd("application/octet-stream"); // the file, not its description
             using var r = await c.GetAsync(u.Url, HttpCompletionOption.ResponseHeadersRead); r.EnsureSuccessStatusCode();
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using (var from = await r.Content.ReadAsStreamAsync()) using (var to = File.Create(zip))
