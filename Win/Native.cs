@@ -13,6 +13,7 @@ public struct Rect
 
 public static class Native
 {
+    [DllImport("user32")] public static extern bool AllowSetForegroundWindow(int process);
     [DllImport("user32")] public static extern bool EnumChildWindows(nint parent, WindowProc proc, nint data);
     [DllImport("user32")] public static extern bool SetWindowPos(nint w, nint after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32", EntryPoint = "SetWindowLongPtrW")] public static extern nint SetWindowLongPtr(nint w, int index, nint value);

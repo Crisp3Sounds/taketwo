@@ -9,6 +9,7 @@ namespace Taketwo;
 public partial class RecordingBar : Window
 {
     readonly Recorder recorder; readonly DispatcherTimer timer; bool finished;
+    public event Action? PauseChanged;
 
     public RecordingBar() : this(null!) { }
 
@@ -36,7 +37,7 @@ public partial class RecordingBar : Window
 
     public void Finish() { finished = true; timer.Stop(); Close(); }
     public void Stop() { recorder.Stop(); StopButton.IsEnabled = PauseButton.IsEnabled = false; }
-    public void TogglePause() { recorder.SetPaused(!recorder.Paused); Tick(); }
+    public void TogglePause() { recorder.SetPaused(!recorder.Paused); Tick(); PauseChanged?.Invoke(); }
 
     void Tick()
     {

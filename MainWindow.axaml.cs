@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
@@ -32,7 +33,7 @@ public partial class MainWindow : Window
     }
 
     readonly Settings settings = Settings.Load();
-    readonly DispatcherTimer thumbs; Tray? tray; bool quitting, updating, picking; AreaFrame? areaFrame; Update? update; DateTime lastCheck; RecordingBar? bar;
+    readonly DispatcherTimer thumbs; Tray? tray; Link? link; bool remote; List<WindowTarget> offered = []; bool quitting, updating, picking; AreaFrame? areaFrame; Update? update; DateTime lastCheck; RecordingBar? bar;
     readonly Dictionary<nint, Image> screenImages = [];
     List<MonitorTarget> monitors = []; nint pickedMonitor; List<(string Id, string Name)> mics = [];
     Recorder? recorder; Take? take; /* the whole recording, when take is a trimmed part of it */ Take? source; bool trimming; string? savedFile; bool starting, loading = true, closeWhenDone, exported, thumbsBusy; CancellationTokenSource? exporting;
@@ -41,6 +42,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        if (App.Arrival == "--background") { Opacity = 0; ShowActivated = false; ShowInTaskbar = false; } // started by another app: straight to the tray
         thumbs = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => RefreshThumbs()); thumbs.Stop();
 
         WindowList.ItemTemplate = new FuncDataTemplate<WindowRow>((r, _) => r is null ? null : Row(r));
@@ -60,6 +62,7 @@ public partial class MainWindow : Window
         CancelButton.Click += (_, _) => exporting?.Cancel();
         PlayButton.Click += (_, _) => Open(savedFile!);
         ShowButton.Click += (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{savedFile}\""); } catch (Exception e) { Log.Write(e.Message); } };
+        FluxerButton.Click += (_, _) => { if (savedFile is null) return; Native.AllowSetForegroundWindow(-1); link?.Tell(SavedClip("send")); };
         TrimButton.Click += async (_, _) => { if ((source ?? take) is { } t) await Trim(t); };
         OpenTrimButton.Click += async (_, _) => await OpenAndTrim();
         NewsButton.Click += async (_, _) => await new ChangeLog().ShowDialog(this);
@@ -90,8 +93,13 @@ public partial class MainWindow : Window
             try { tray = new Tray(this, Asset("icon.ico"), Asset("recording.ico"), TrayMenu, () => { if (recorder is null) ComeForward(); }); } catch (Exception e) { Log.Write("Tray: " + e); }
             ShowVersion(App.Arrival switch { "--updated" => $"Updated to Taketwo {Updater.Current}", "--update-failed" => $"The update didn't go through. This is still Taketwo {Updater.Current}", _ => null });
             _ = Task.Run(Updater.CleanUp);
+            Link.LeaveAddress(); link = new Link(Answer, () => Dispatcher.UIThread.Post(() => FluxerButton.IsVisible = link?.Connected == true));
+            if (App.Arrival == "--background")
+            {
+                Hide(); Opacity = 1; ShowActivated = true; ShowInTaskbar = true;
+            }
             await Recover();
-            if (App.Arrival is null) await CheckForUpdate(false);
+            if (App.Arrival is null or "--background") await CheckForUpdate(false);
         };
     }
 
@@ -176,15 +184,15 @@ public partial class MainWindow : Window
         }
     }
 
-    async Task PickArea()
+    async Task PickArea(bool from = false)
     {
         if (picking || recorder is not null || starting || updating || trimming || exporting is not null) return;
-        picking = true; var wasOpen = IsVisible; monitors = Targets.Monitors(); (AreaAction Action, Win.Rect Area) r = default;
+        picking = true; TellState(); var wasOpen = IsVisible; monitors = Targets.Monitors(); (AreaAction Action, Win.Rect Area) r = default;
         try { Hide(); await Task.Delay(250); r = await AreaPicker.Pick(monitors); } // the pause lets this window and the tray menu fade first
         catch (Exception e) { Log.Write("Area: " + e); }
-        picking = false;
+        picking = false; TellState();
         if (r.Action != AreaAction.Cancel) { settings.Area = [r.Area.Left, r.Area.Top, r.Area.Width, r.Area.Height]; settings.Save(); }
-        if (r.Action == AreaAction.Record) { StartRecording(CaptureTarget.Part(r.Area, monitors)); return; }
+        if (r.Action == AreaAction.Record) { StartRecording(CaptureTarget.Part(r.Area, monitors), from); return; }
         if (r.Action == AreaAction.Keep) { if (!Setup.IsVisible) ShowSetup(); ModeArea.IsChecked = true; }
         if (wasOpen || r.Action == AreaAction.Keep) ComeForward();
         if (Setup.IsVisible) LoadTargets();
@@ -278,7 +286,8 @@ public partial class MainWindow : Window
     void Fail(string text) { var p = Problem; p.Text = text; p.IsVisible = true; }
 
     /// <param name="chosen">Picked from the tray menu; otherwise whatever is selected in the window.</param>
-    async void StartRecording(CaptureTarget? chosen = null)
+    /// <param name="from">Started by a connected app, so this window stays out of the way.</param>
+    async void StartRecording(CaptureTarget? chosen = null, bool from = false)
     {
         if (recorder is not null || starting || exporting is not null || updating || picking || trimming) return;
         if (!Setup.IsVisible) ShowSetup();
@@ -304,28 +313,28 @@ public partial class MainWindow : Window
         }
         else target = CaptureTarget.Of(Mode == "full" ? [.. monitors] : [monitors.First(m => m.Handle == pickedMonitor)]);
 
-        starting = true; var button = RecordButton; button.IsEnabled = false; button.Content = "Starting…";
+        remote = from; starting = true; TellState(); var button = RecordButton; button.IsEnabled = false; button.Content = "Starting…";
         DeleteMaster();
         var r2 = new Recorder(new(target, settings.Cursor, settings.SystemSound, settings.Microphone, settings.MicrophoneId, settings.Fps, settings.Quality));
         try
         {
-            recorder = r2; bar = new RecordingBar(r2); bar.ShowAt(Screens.ScreenFromWindow(this)); Hidden(true); Hide(); if (target.Area is { } marked) areaFrame = new AreaFrame(marked); tray?.SetRecording(true);
+            recorder = r2; bar = new RecordingBar(r2); bar.PauseChanged += TellState; bar.ShowAt(Screens.ScreenFromWindow(this)); Hidden(true); Hide(); if (target.Area is { } marked) areaFrame = new AreaFrame(marked); tray?.SetRecording(true);
             await r2.Started;
         }
         catch { /* reported when the recording task finishes */ }
-        starting = false; button.IsEnabled = true; button.Content = "Start recording";
+        starting = false; button.IsEnabled = true; button.Content = "Start recording"; TellState();
         try { take = await r2.Finished; }
         catch (Exception e)
         {
             Log.Write("Recording: " + e); BackFromRecording(); ShowSetup();
-            if (closeWhenDone) Quit(); else Fail(e.Message);
+            if (closeWhenDone) Quit(); else Fail(e.Message); link?.Tell(new() { ["event"] = "problem", ["text"] = e.Message }); TellState();
             return;
         }
         BackFromRecording(); exported = false;
         await ShowDone(take, null);
     }
 
-    void BackFromRecording() { recorder = null; areaFrame?.Close(); areaFrame = null; tray?.SetRecording(false); Hidden(false); Show(); bar?.Finish(); bar = null; Activate(); }
+    void BackFromRecording() { recorder = null; areaFrame?.Close(); areaFrame = null; tray?.SetRecording(false); Hidden(false); if (!remote) Show(); bar?.Finish(); bar = null; if (!remote) Activate(); TellState(); }
     void Hidden(bool on) { if (TryGetPlatformHandle() is { } h) Native.SetWindowDisplayAffinity(h.Handle, on ? 0x11u : 0); }
     void StopRecording() => bar?.Stop();
     void TogglePause() => bar?.TogglePause();
@@ -341,6 +350,7 @@ public partial class MainWindow : Window
         if (title is null)
         {
             var format = Format.Get(settings.Format); await Export(format.AudioOnly && !t.HasAudio ? Format.All[0] : format);
+            if (savedFile is not null) link?.Tell(SavedClip("saved")); TellState();
             if (settings.CopyWhenDone && savedFile is not null) DoneText.Text += await PutOnClipboard() ? "\nCopied. Paste it anywhere with Ctrl+V." : "\nIt couldn't be copied. Press Copy file to try again.";
         }
         else SetBusy(false);
@@ -533,6 +543,49 @@ public partial class MainWindow : Window
     /// <summary>On small or heavily scaled screens the window scrolls instead of running off the bottom.</summary>
     void FitScreen() { if (Screens.ScreenFromWindow(this) is { } s) MaxHeight = Math.Max(400, s.WorkingArea.Height / s.Scaling - 40); }
 
+    // ---- Connected apps ----
+
+    void TellState() => link?.Tell(State());
+
+    JsonObject State() => new()
+    {
+        ["event"] = "state", ["version"] = Updater.Current.ToString(), ["seconds"] = Math.Round(recorder?.Elapsed.TotalSeconds ?? 0, 1),
+        ["state"] = recorder is { } r && !starting ? r.Paused ? "paused" : "recording" : starting || exporting is not null || picking || trimming || updating ? "busy" : "idle",
+    };
+
+    JsonObject SavedClip(string what) => new() { ["event"] = what, ["file"] = savedFile, ["seconds"] = Math.Round(take?.Seconds ?? 0, 1), ["started"] = remote };
+
+    /// <summary>Carries out what a connected app asked for. Runs on the interface thread, like a click would.</summary>
+    JsonObject? Answer(string what, long id)
+    {
+        try { return Dispatcher.UIThread.Invoke(() => Carry(what, id)); } catch (Exception e) { Log.Write("Link: " + e.Message); return null; }
+    }
+
+    JsonObject? Carry(string what, long id)
+    {
+        var ready = recorder is null && !starting && exporting is null && !updating && !picking && !trimming;
+        switch (what)
+        {
+            case "state": return State();
+            case "windows":
+                offered = Targets.Windows().Take(40).ToList();
+                return new() { ["event"] = "windows", ["windows"] = new JsonArray([.. offered.Select(w => (JsonNode)new JsonObject { ["id"] = (long)w.Handle, ["title"] = Short(w.Title), ["app"] = w.App })]) };
+            case "stop": StopRecording(); return null;
+            case "pause": TogglePause(); return null;
+            case "open": ComeForward(); return null;
+        }
+        if (!ready) return new() { ["event"] = "problem", ["text"] = "Taketwo is busy. Try again in a moment." };
+        switch (what)
+        {
+            case "full": monitors = Targets.Monitors(); StartRecording(CaptureTarget.Of([.. monitors]), true); break;
+            case "area": _ = PickArea(true); break;
+            case "window":
+                if (offered.FirstOrDefault(w => w.Handle == (nint)id) is not { } picked || !Native.IsWindow(picked.Handle)) return new() { ["event"] = "problem", ["text"] = "That window has closed." };
+                StartRecording(CaptureTarget.Of(picked), true); break;
+        }
+        return null;
+    }
+
     static byte[] Asset(string name)
     {
         using var s = AssetLoader.Open(new Uri("avares://Taketwo/Assets/" + name)); using var m = new MemoryStream(); s.CopyTo(m); return m.ToArray();
@@ -570,7 +623,7 @@ public partial class MainWindow : Window
         if (recorder is not null || starting) { closeWhenDone = true; if (recorder is not null) StopRecording(); return; }
         if (exporting is not null) { closeWhenDone = true; return; }
         if (exported) DeleteMaster();
-        tray?.Dispose(); tray = null;
+        tray?.Dispose(); tray = null; link?.Dispose();
         (Application.Current!.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown();
     }
 

@@ -1,5 +1,9 @@
 # What's new
 
+## 1.4.0
+
+- Record from inside Fluxer, and send finished clips straight to a chat there. This needs a Fluxer build that supports it.
+
 ## 1.3.0
 
 - Trim a recording before you share it, or open any video and trim that.

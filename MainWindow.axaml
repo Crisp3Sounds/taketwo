@@ -77,6 +77,7 @@
           <Button Name="ShowButton" Classes="plain" Content="Show in folder"/>
           <Button Name="CopyButton" Classes="plain" Content="Copy file"/>
           <Button Name="TrimButton" Classes="plain" Content="Trim"/>
+          <Button Name="FluxerButton" Classes="plain" IsVisible="False" Content="Send to Fluxer"/>
         </WrapPanel>
         <StackPanel Spacing="8">
           <TextBlock Classes="quiet" Text="Save a copy in another format"/>
