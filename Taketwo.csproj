@@ -17,7 +17,7 @@
     <DebugType>none</DebugType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/icon.ico</ApplicationIcon>
-    <Version>1.2.2</Version>
+    <Version>1.3.0</Version>
     <Product>Taketwo</Product>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
@@ -31,6 +31,7 @@
     <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
     <AvaloniaResource Include="Assets/*.ttf" />
     <AvaloniaResource Include="Assets/*.ico" />
+    <EmbeddedResource Include="CHANGELOG.md" LogicalName="CHANGELOG.md" />
     <EmbeddedResource Include="Assets/ffmpeg.br" LogicalName="ffmpeg.br" />
   </ItemGroup>
 </Project>

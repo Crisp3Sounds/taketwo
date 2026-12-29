@@ -7,7 +7,8 @@ using Taketwo.Core;
 namespace Taketwo.Win;
 
 public sealed record RecordOptions(CaptureTarget Target, bool Cursor, bool SystemSound, bool Microphone, string? MicrophoneId, int Fps, int Quality);
-public sealed record Take(string Master, bool HasAudio, double Seconds, string? Warning);
+/// <param name="Name">What to call saved files; the time of recording when empty.</param>
+public sealed record Take(string Master, bool HasAudio, double Seconds, string? Warning, string? Name = null);
 
 /// <summary>Records to a high quality master file. Any export format is then made from that master.</summary>
 public sealed class Recorder

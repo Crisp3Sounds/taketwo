@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:t="using:Taketwo" x:Class="Taketwo.TrimWindow"
+        Title="Trim" Icon="avares://Taketwo/Assets/icon.ico" Width="760" SizeToContent="Height" CanResize="False" WindowStartupLocation="CenterOwner">
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel>
+      <Border Background="{DynamicResource Desk}" Padding="20">
+        <StackPanel Spacing="12">
+          <Border Width="640" Height="360" CornerRadius="6" ClipToBounds="True" Background="Black"><Image Name="Picture" Stretch="Fill"/></Border>
+          <t:TrimBar x:Name="Bar" Height="72"/>
+        </StackPanel>
+      </Border>
+      <StackPanel Margin="20,14,20,20" Spacing="14">
+        <Grid ColumnDefinitions="Auto,8,Auto,8,Auto,*,Auto">
+          <Button Name="PlayButton" Classes="plain" Content="Play" MinWidth="84" HorizontalContentAlignment="Center"/>
+          <Button Name="StartButton" Classes="plain" Grid.Column="2" Content="Start here"/>
+          <Button Name="EndButton" Classes="plain" Grid.Column="4" Content="End here"/>
+          <StackPanel Grid.Column="6" VerticalAlignment="Center">
+            <TextBlock Name="LengthText" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+            <TextBlock Name="RangeText" Classes="quiet" HorizontalAlignment="Right"/>
+          </StackPanel>
+        </Grid>
+        <TextBlock Name="Message" Classes="quiet" TextWrapping="Wrap" Text="Drag the blue ends to choose what to keep. Your original is never changed."/>
+        <ProgressBar Name="Progress" IsVisible="False" Maximum="1" Height="8" CornerRadius="4"/>
+        <Grid ColumnDefinitions="*,10,Auto">
+          <Button Name="SaveButton" Classes="rec" Height="48" HorizontalAlignment="Stretch" Content="Save trimmed copy"/>
+          <Button Name="CancelButton" Classes="plain" Grid.Column="2" VerticalAlignment="Stretch" VerticalContentAlignment="Center" Content="Cancel"/>
+        </Grid>
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>

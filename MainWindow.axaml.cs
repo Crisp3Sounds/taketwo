@@ -35,7 +35,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer thumbs; Tray? tray; bool quitting, updating, picking; AreaFrame? areaFrame; Update? update; DateTime lastCheck; RecordingBar? bar;
     readonly Dictionary<nint, Image> screenImages = [];
     List<MonitorTarget> monitors = []; nint pickedMonitor; List<(string Id, string Name)> mics = [];
-    Recorder? recorder; Take? take; string? savedFile; bool starting, loading = true, closeWhenDone, exported, thumbsBusy; CancellationTokenSource? exporting;
+    Recorder? recorder; Take? take; /* the whole recording, when take is a trimmed part of it */ Take? source; bool trimming; string? savedFile; bool starting, loading = true, closeWhenDone, exported, thumbsBusy; CancellationTokenSource? exporting;
 
 
     public MainWindow()
@@ -60,6 +60,9 @@ public partial class MainWindow : Window
         CancelButton.Click += (_, _) => exporting?.Cancel();
         PlayButton.Click += (_, _) => Open(savedFile!);
         ShowButton.Click += (_, _) => { try { Process.Start("explorer.exe", $"/select,\"{savedFile}\""); } catch (Exception e) { Log.Write(e.Message); } };
+        TrimButton.Click += async (_, _) => { if ((source ?? take) is { } t) await Trim(t); };
+        OpenTrimButton.Click += async (_, _) => await OpenAndTrim();
+        NewsButton.Click += async (_, _) => await new ChangeLog().ShowDialog(this);
         CopyCheck.IsCheckedChanged += (_, _) => { if (loading) return; settings.CopyWhenDone = CopyCheck.IsChecked == true; settings.Save(); };
         CopyButton.Click += async (_, _) => await CopyFile();
         UpdateButton.Click += async (_, _) => { if (update is not null) await InstallUpdate(); else await CheckForUpdate(true); };
@@ -175,7 +178,7 @@ public partial class MainWindow : Window
 
     async Task PickArea()
     {
-        if (picking || recorder is not null || starting || updating || exporting is not null) return;
+        if (picking || recorder is not null || starting || updating || trimming || exporting is not null) return;
         picking = true; var wasOpen = IsVisible; monitors = Targets.Monitors(); (AreaAction Action, Win.Rect Area) r = default;
         try { Hide(); await Task.Delay(250); r = await AreaPicker.Pick(monitors); } // the pause lets this window and the tray menu fade first
         catch (Exception e) { Log.Write("Area: " + e); }
@@ -277,7 +280,7 @@ public partial class MainWindow : Window
     /// <param name="chosen">Picked from the tray menu; otherwise whatever is selected in the window.</param>
     async void StartRecording(CaptureTarget? chosen = null)
     {
-        if (recorder is not null || starting || exporting is not null || updating || picking) return;
+        if (recorder is not null || starting || exporting is not null || updating || picking || trimming) return;
         if (!Setup.IsVisible) ShowSetup();
         LoadTargets();
         if (Format.Get(settings.Format).AudioOnly && !settings.SystemSound && !settings.Microphone) { ComeForward(); Fail("Turn on PC sound or Microphone to save sound only."); return; }
@@ -337,7 +340,7 @@ public partial class MainWindow : Window
         StillImage.Source = await Still(t.Master);
         if (title is null)
         {
-            await Export(Format.Get(settings.Format));
+            var format = Format.Get(settings.Format); await Export(format.AudioOnly && !t.HasAudio ? Format.All[0] : format);
             if (settings.CopyWhenDone && savedFile is not null) DoneText.Text += await PutOnClipboard() ? "\nCopied. Paste it anywhere with Ctrl+V." : "\nIt couldn't be copied. Press Copy file to try again.";
         }
         else SetBusy(false);
@@ -373,7 +376,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(settings.Folder);
-            var stem = "Recording " + File.GetCreationTime(t.Master).ToString("yyyy-MM-dd HH-mm-ss", CultureInfo.InvariantCulture); var file = Path.Combine(settings.Folder, stem + format.Ext);
+            var stem = NameOf(t); var file = Path.Combine(settings.Folder, stem + format.Ext);
             for (var n = 2; File.Exists(file); n++) file = Path.Combine(settings.Folder, $"{stem} ({n}){format.Ext}");
             await Ffmpeg.Export(t.Master, file, format, t.HasAudio, t.Seconds, p => Dispatcher.UIThread.Post(() => Progress.Value = p), exporting.Token);
             savedFile = file; exported = true; title.Text = $"{format.Name} saved";
@@ -439,7 +442,50 @@ public partial class MainWindow : Window
         catch (Exception e) { Log.Write("Recover: " + e.Message); }
     }
 
-    void DeleteMaster() { if (take is { } t) try { File.Delete(t.Master); } catch { } take = null; }
+    /// <summary>Clears working copies. Videos opened from elsewhere are the person's own files and are never touched.</summary>
+    void DeleteMaster()
+    {
+        foreach (var t in new[] { take, source }) if (t is not null) DeleteWorking(t);
+        take = source = null;
+    }
+
+    static void DeleteWorking(Take t)
+    {
+        if (string.Equals(Path.GetDirectoryName(Path.GetFullPath(t.Master)), Path.GetFullPath(Ffmpeg.Session), StringComparison.OrdinalIgnoreCase)) try { File.Delete(t.Master); } catch { }
+    }
+
+    // ---- Trimming ----
+
+    static string NameOf(Take t) => t.Name ?? "Recording " + File.GetCreationTime(t.Master).ToString("yyyy-MM-dd HH-mm-ss", CultureInfo.InvariantCulture);
+
+    async Task Trim(Take whole)
+    {
+        if (trimming || exporting is not null || recorder is not null || starting) return;
+        trimming = true; Take? part = null;
+        try
+        {
+            var info = await Task.Run(() => Ffmpeg.Probe(whole.Master));
+            part = await new TrimWindow(whole with { Name = NameOf(whole) }, info?.Fps ?? 60).ShowDialog<Take?>(this);
+        }
+        catch (Exception e) { Log.Write("Trim: " + e); }
+        trimming = false; if (part is null) return;
+        // Clear an earlier trim, or an earlier recording once it has been saved. Anything unsaved stays and is offered next time.
+        if (exported) foreach (var old in new[] { take, source }) if (old is not null && old != whole) DeleteWorking(old);
+        source = whole; exported = false; await ShowDone(part with { Name = part.Name + " trimmed" }, null);
+    }
+
+    async Task OpenAndTrim()
+    {
+        if (trimming || starting || updating || recorder is not null) return;
+        var picked = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose a video to trim", FileTypeFilter = [new("Videos") { Patterns = ["*.mp4", "*.mkv", "*.mov", "*.webm", "*.avi", "*.wmv", "*.m4v", "*.gif"] }, FilePickerFileTypes.All],
+        });
+        if (picked.FirstOrDefault()?.TryGetLocalPath() is not { } file) return;
+        var info = await Task.Run(() => { try { return Ffmpeg.Probe(file); } catch { return null; } });
+        if (info is null || info.Seconds <= 0) { Fail("That file couldn't be opened as a video."); return; }
+        Problem.IsVisible = false; await Trim(new Take(file, info.HasAudio, info.Seconds, null, Path.GetFileNameWithoutExtension(file)));
+    }
 
     // ---- Window ----
 
@@ -469,7 +515,7 @@ public partial class MainWindow : Window
 
     async Task InstallUpdate()
     {
-        if (update is not { } u || updating || recorder is not null || starting || exporting is not null) return;
+        if (update is not { } u || updating || recorder is not null || starting || exporting is not null || trimming) return;
         if (!Setup.IsVisible) ShowSetup();
         updating = true; UpdateButton.IsVisible = false; RecordButton.IsEnabled = false; ShowVersion(u.Url is null ? "Installing…" : "Downloading…");
         try
@@ -498,7 +544,7 @@ public partial class MainWindow : Window
         if (recorder is { } r)
             return [new("Stop recording", StopRecording), new(r.Paused ? "Resume" : "Pause", TogglePause), divider, new("Stop, save and quit", Quit)];
 
-        var ready = exporting is null && !starting && !updating && !picking; var screens = Targets.Monitors();
+        var ready = exporting is null && !starting && !updating && !picking && !trimming; var screens = Targets.Monitors();
         var items = new List<TrayItem> { new("Record full screen", () => StartRecording(CaptureTarget.Of([.. screens])), Enabled: ready) };
         if (screens.Count > 1)
             items.Add(new("Record one monitor", Enabled: ready, Items: screens.Select(m => new TrayItem($"{m.Label}, {m.Bounds.Width} × {m.Bounds.Height}", () => StartRecording(CaptureTarget.Of(m)))).ToList()));
@@ -510,8 +556,8 @@ public partial class MainWindow : Window
             new("Cursor", () => CursorTile.IsChecked = !settings.Cursor, settings.Cursor), new("PC sound", () => SoundTile.IsChecked = !settings.SystemSound, settings.SystemSound),
             new("Microphone", () => MicTile.IsChecked = !settings.Microphone, settings.Microphone),
             new("Copy when finished", () => CopyCheck.IsChecked = !settings.CopyWhenDone, settings.CopyWhenDone), divider,
-            new("Open Taketwo", ComeForward),
-            update is { } u ? new($"Update to {u.Version}", () => { ComeForward(); _ = InstallUpdate(); }, Enabled: ready && !updating) : new("Check for updates", () => { ComeForward(); _ = CheckForUpdate(true); }, Enabled: !updating), new("Open recordings folder", () => { try { Directory.CreateDirectory(settings.Folder); } catch { } Open(settings.Folder); }), divider, new("Quit", Quit)]);
+            new("Open Taketwo", ComeForward), new("Trim a video…", () => { ComeForward(); _ = OpenAndTrim(); }, Enabled: ready),
+            update is { } u ? new($"Update to {u.Version}", () => { ComeForward(); _ = InstallUpdate(); }, Enabled: ready && !updating) : new("Check for updates", () => { ComeForward(); _ = CheckForUpdate(true); }, Enabled: !updating), new("Open recordings folder", () => { try { Directory.CreateDirectory(settings.Folder); } catch { } Open(settings.Folder); }), divider, new("Quit", Quit, Enabled: !trimming)]);
         return items;
     }
 
