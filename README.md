@@ -3,6 +3,7 @@
 A free and open source screen recording software
 
 A simple Windows screen recorder. Records the full screen, a monitor, a window or a chosen area, with optional cursor, PC sound and microphone. Saves to MP4, MKV, MOV, WebM, AVI, WMV, GIF, WebP, MP3, M4A and WAV.
+
 Enjoy :D 
 
 ## Download
