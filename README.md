@@ -3,10 +3,11 @@
 A free and open source screen recording software
 
 A simple Windows screen recorder. Records the full screen, a monitor, a window or a chosen area, with optional cursor, PC sound and microphone. Saves to MP4, MKV, MOV, WebM, AVI, WMV, GIF, WebP, MP3, M4A and WAV.
+Enjoy :D 
 
 ## Download
 
-Get `Taketwo.zip` from [Releases](https://github.com/Crisp3Sounds/taketwo/releases/latest), unzip it and run `Taketwo.exe`. It needs 64-bit Windows 10 (2004 or later) or Windows 11. The app is not signed, so Windows may warn you the first time.
+Get `Taketwo.zip` from [Releases](https://github.com/Crisp3Sounds/taketwo/releases/latest), unzip it and run `Taketwo.exe`. It needs 64-bit Windows 10 (2004 or later) or Windows 11. The app is not signed, so Windows may warn you the first time. 
 
 ## Building
 
