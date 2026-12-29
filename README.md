@@ -8,13 +8,6 @@ A simple Windows screen recorder. Records the full screen, a monitor, a window o
 
 Get `Taketwo.zip` from [Releases](https://github.com/Crisp3Sounds/taketwo/releases/latest), unzip it and run `Taketwo.exe`. It needs 64-bit Windows 10 (2004 or later) or Windows 11. The app is not signed, so Windows may warn you the first time.
 
-## Releasing an update
-
-1. Raise `<Version>` in `Taketwo.csproj` (for example 1.2.0 to 1.2.1).
-2. Push to `main`.
-
-GitHub Actions builds the app and publishes a release named after that version. Installed copies offer it under **Check for updates**. Pushing without raising the version publishes nothing.
-
 ## Building
 
 Needs the .NET 10 SDK. `dotnet publish -c Release -o out` makes `out/Taketwo.exe`.
