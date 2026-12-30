@@ -106,6 +106,7 @@ export component Tab inherits Press {
     label: text;
     ring: 6px;
     height: 36px;
+    preferred-width: 0px;
     horizontal-stretch: 1;
     border-radius: 6px;
     background: root.on ? Theme.raised : transparent;
@@ -120,6 +121,8 @@ export component Tile inherits Press {
     in property <bool> on;
     label: text;
     height: 42px;
+    min-width: 0px;
+    preferred-width: 0px;
     horizontal-stretch: 1;
     border-radius: 8px;
     border-width: 1px;

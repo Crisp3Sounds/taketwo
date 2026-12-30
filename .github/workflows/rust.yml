@@ -29,6 +29,19 @@ jobs:
           Get-Content out\report.txt
           Get-Content "$env:LOCALAPPDATA\Taketwo\log.txt"
           if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Take a picture of the window
+        if: always()
+        shell: pwsh
+        run: |
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize AppsUseLightTheme 0
+          $p = Start-Process target\release\Taketwo.exe -PassThru
+          Start-Sleep 8
+          Add-Type -AssemblyName System.Drawing
+          $b = [Drawing.Bitmap]::new(1024, 768)
+          [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+          $b.Save("$pwd\out\window.png")
+          "Still running: $(-not $p.HasExited), memory: $([int]($p.PrivateMemorySize64 / 1MB)) MB"
+          Stop-Process $p
       - uses: actions/upload-artifact@v4
         if: always()
         with:

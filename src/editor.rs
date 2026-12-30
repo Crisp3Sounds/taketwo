@@ -239,7 +239,7 @@ impl Editor {
             let trouble = match made {
                 Ok(()) => {
                     let _ = weak.upgrade_in_event_loop(|u| _ = u.hide());
-                    return done(Some(Take { master, size: (t.size.0 & !1, t.size.1 & !1), seconds: to - from, warning: None, ..t }));
+                    return done(Some(Take { master, size: (t.size.0 & !1, t.size.1 & !1), seconds: to - from, warning: None, name: format!("{} edited", t.name.trim_end_matches(" edited")), ..t }));
                 }
                 Err(Ended::Cancelled) => "Cancelled. Nothing was saved.".into(),
                 Err(Ended::Failed(e)) => {

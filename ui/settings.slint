@@ -1,5 +1,5 @@
 import { ComboBox, Switch } from "std-widgets.slint";
-import { Theme, Quiet, Plain, Link } from "theme.slint";
+import { Theme, Quiet, Plain } from "theme.slint";
 
 export struct Key { name: string, note: string, keys: string, taken: bool }
 
@@ -37,6 +37,19 @@ component Flip inherits Row {
     Switch { checked: root.on; toggled => { root.flipped(); } accessible-label: root.title; }
 }
 
+/// Stays at the top while the settings scroll.
+export component SettingsTitle inherits Rectangle {
+    callback back();
+    background: Theme.desk;
+    height: 56px;
+    HorizontalLayout {
+        padding-left: 20px; padding-right: 20px;
+        spacing: 14px;
+        VerticalLayout { alignment: center; Plain { text: "Back"; clicked => { root.back(); } } }
+        Text { text: "Settings"; font-size: 20px; font-weight: 700; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+}
+
 export component SettingsPage inherits VerticalLayout {
     in property <string> folder;
     in property <bool> copy;
@@ -55,23 +68,13 @@ export component SettingsPage inherits VerticalLayout {
     /// Which shortcut is waiting for new keys, or -1.
     in property <int> listening: -1;
     in property <bool> at-start;
-    callback back();
     callback change-folder();
     callback toggle(string);
     callback changed();
     callback listen(int);
     callback heard(string);
 
-    Rectangle {
-        background: Theme.desk;
-        height: 56px;
-        HorizontalLayout {
-            padding-left: 20px; padding-right: 20px;
-            spacing: 14px;
-            VerticalLayout { alignment: center; Plain { text: "Back"; clicked => { root.back(); } } }
-            Text { text: "Settings"; font-size: 20px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
-        }
-    }
+    Rectangle { height: 56px; } // the title lies over this
     VerticalLayout {
         padding: 20px; padding-top: 12px;
         spacing: 20px;

@@ -1,6 +1,6 @@
 import { ComboBox, ListView, ProgressIndicator } from "std-widgets.slint";
 import { Theme, Quiet, Plain, Link, Big, Tab, Tile } from "theme.slint";
-import { SettingsPage, Key } from "settings.slint";
+import { SettingsPage, SettingsTitle, Key } from "settings.slint";
 import { EditWindow, Hidden } from "edit.slint";
 export { Key, EditWindow, Hidden }
 
@@ -121,7 +121,9 @@ export component MainWindow inherits Window {
     callback listen(int);
     callback heard(string);
 
-    Flickable {
+    changed in-settings => { page.content-y = 0; }
+    changed done => { page.content-y = 0; }
+    page := Flickable {
         interactive: self.content-height > self.height;
         content-width: root.width;
         content-height: root.needed;
@@ -236,7 +238,6 @@ export component MainWindow inherits Window {
             keys: root.keys;
             listening: root.listening;
             at-start: root.at-start;
-            back => { root.listen(-1); root.in-settings = false; }
             change-folder => { root.change-folder(); }
             toggle(what) => { root.toggle(what); }
             changed => { root.options-changed(); }
@@ -308,6 +309,10 @@ export component MainWindow inherits Window {
                 Big { text: "New recording"; enabled: !root.saving; clicked => { root.again(); } }
             }
         }
+    }
+    if root.in-settings: SettingsTitle {
+        x: 0; y: 0; width: 100%;
+        back => { root.listen(-1); root.in-settings = false; }
     }
 }
 

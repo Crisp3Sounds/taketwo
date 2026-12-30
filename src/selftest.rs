@@ -38,7 +38,7 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 fn moving_window() -> Handle {
     let (tell, ready) = mpsc::channel();
     std::thread::spawn(move || unsafe {
-        let Ok(w) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("STATIC"), w!("0"), WS_POPUP | WS_VISIBLE | WS_BORDER, 200, 150, 320, 240, None, None, None, None) else { return };
+        let Ok(w) = CreateWindowExW(WS_EX_TOPMOST, w!("STATIC"), w!("0"), WS_POPUP | WS_VISIBLE | WS_BORDER, 200, 150, 320, 240, None, None, None, None) else { return };
         let _ = tell.send(Handle(w.0 as _));
         for n in 0u64.. {
             let _ = SetWindowTextW(w, &crate::win::wide(format!("{n}\n{}", "#".repeat(n as usize % 40))));
