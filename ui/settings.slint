@@ -1,0 +1,123 @@
+import { ComboBox, Switch } from "std-widgets.slint";
+import { Theme, Quiet, Plain, Link } from "theme.slint";
+
+export struct Key { name: string, note: string, keys: string, taken: bool }
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    padding-top: 6px;
+    spacing: 0px;
+    Text { text: root.title; font-size: 17px; font-weight: 700; color: Theme.ink; }
+    @children
+}
+
+/// A name and what it does on the left, and something to change it with on the right.
+component Row inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> note;
+    padding-top: 10px;
+    padding-bottom: 2px;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 1px;
+        Text { text: root.title; font-weight: 600; color: Theme.ink; wrap: word-wrap; }
+        if root.note != "": Quiet { text: root.note; wrap: word-wrap; }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+component Flip inherits Row {
+    in property <bool> on;
+    callback flipped();
+    Switch { checked: root.on; toggled => { root.flipped(); } accessible-label: root.title; }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    in property <string> folder;
+    in property <bool> copy;
+    in property <[string]> limits;
+    in-out property <int> limit-index;
+    in property <bool> separate;
+    in property <bool> replay;
+    in property <[string]> lengths;
+    in-out property <int> length-index;
+    in property <[string]> replay-screens;
+    in-out property <int> replay-screen;
+    in property <bool> clicks;
+    in property <bool> keys-shown;
+    in property <bool> zoom;
+    in property <[Key]> keys;
+    /// Which shortcut is waiting for new keys, or -1.
+    in property <int> listening: -1;
+    in property <bool> at-start;
+    callback back();
+    callback change-folder();
+    callback toggle(string);
+    callback changed();
+    callback listen(int);
+    callback heard(string);
+
+    Rectangle {
+        background: Theme.desk;
+        height: 56px;
+        HorizontalLayout {
+            padding-left: 20px; padding-right: 20px;
+            spacing: 14px;
+            VerticalLayout { alignment: center; Plain { text: "Back"; clicked => { root.back(); } } }
+            Text { text: "Settings"; font-size: 20px; font-weight: 700; color: Theme.ink; vertical-alignment: center; }
+        }
+    }
+    VerticalLayout {
+        padding: 20px; padding-top: 12px;
+        spacing: 20px;
+        Section {
+            title: "Saving";
+            Row { title: "Save recordings to"; note: root.folder; Plain { text: "Change"; clicked => { root.change-folder(); } } }
+            Flip { title: "Copy when finished"; note: "Paste the video straight into a chat."; on: root.copy; flipped => { root.toggle("copy"); } }
+            Row {
+                title: "Keep videos under";
+                note: "Longer videos lose some quality to fit. They're saved as MP4.";
+                ComboBox { width: 140px; model: root.limits; current-index <=> root.limit-index; selected => { root.changed(); } accessible-label: "Keep videos under"; }
+            }
+            Flip { title: "Separate sound tracks"; note: "Also saves PC sound and your microphone on tracks of their own, for editing. Works in MP4, MKV and MOV when both are on."; on: root.separate; flipped => { root.toggle("separate"); } }
+        }
+        Section {
+            title: "Instant replay";
+            Flip { title: "Keep the last moments ready"; note: "Records in the background. Press " + (root.keys[2].keys != "" ? root.keys[2].keys : "its shortcut") + " to save what just happened."; on: root.replay; flipped => { root.toggle("replay"); } }
+            Row { title: "How far back"; ComboBox { width: 140px; model: root.lengths; current-index <=> root.length-index; selected => { root.changed(); } accessible-label: "How far back"; } }
+            if root.replay-screens.length > 2: Row { title: "Which screen"; ComboBox { width: 140px; model: root.replay-screens; current-index <=> root.replay-screen; selected => { root.changed(); } accessible-label: "Which screen"; } }
+        }
+        Section {
+            title: "Tutorials";
+            Flip { title: "Show clicks"; note: "A ring appears wherever you click."; on: root.clicks; flipped => { root.toggle("clicks"); } }
+            Flip { title: "Show shortcuts"; note: "Keys like Ctrl + C appear on screen. Ordinary typing is never shown."; on: root.keys-shown; flipped => { root.toggle("keys"); } }
+            Flip { title: "Zoom"; note: "Press " + (root.keys[3].keys != "" ? root.keys[3].keys : "its shortcut") + " while recording to zoom in on the cursor, and again to zoom out."; on: root.zoom; flipped => { root.toggle("zoom"); } }
+        }
+        Section {
+            title: "Shortcuts";
+            listener := FocusScope {
+                height: 0px;
+                key-pressed(e) => { root.heard(e.text); accept }
+                focus-changed-event => { if (!self.has-focus && root.listening >= 0) { root.listen(-1); } }
+            }
+            for k[i] in root.keys: Row {
+                title: k.name;
+                note: root.listening == i ? "Press the new keys. Esc keeps the old ones, Delete removes them." : k.taken ? "Another app is using these keys." : k.note;
+                Plain {
+                    min-width: 140px;
+                    text: root.listening == i ? "Press keys…" : k.keys != "" ? k.keys : "None";
+                    clicked => { root.listen(i); listener.focus(); }
+                }
+            }
+        }
+        Section {
+            title: "General";
+            Flip { title: "Start with Windows"; note: "Opens by the clock, ready for shortcuts and instant replay."; on: root.at-start; flipped => { root.toggle("start"); } }
+        }
+    }
+}

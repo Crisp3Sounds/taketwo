@@ -1,5 +1,8 @@
-import { ComboBox, CheckBox, ListView, ProgressIndicator } from "std-widgets.slint";
+import { ComboBox, ListView, ProgressIndicator } from "std-widgets.slint";
 import { Theme, Quiet, Plain, Link, Big, Tab, Tile } from "theme.slint";
+import { SettingsPage, Key } from "settings.slint";
+import { EditWindow, Hidden } from "edit.slint";
+export { Key, EditWindow, Hidden }
 
 export struct Screen { label: string, picture: image, on: bool, x: float, y: float, width: float, height: float }
 export struct WindowRow { title: string, app: string, picture: image }
@@ -42,7 +45,8 @@ export component MainWindow inherits Window {
     width: 500px;
     /// The tallest the window may be on this screen. Past that, it scrolls.
     in property <length> limit: 2000px;
-    height: min(limit, done ? finished.preferred-height : setup.preferred-height);
+    property <length> needed: in-settings ? options.preferred-height : done ? finished.preferred-height : setup.preferred-height;
+    height: min(in-settings ? min(limit, 700px) : limit, needed);
 
     in-out property <string> mode: "full";
     in property <[Screen]> screens;
@@ -77,6 +81,26 @@ export component MainWindow inherits Window {
     in property <bool> has-file;
     in property <string> copy-text: "Copy file";
     in property <[Chip]> chips;
+    in property <[Chip]> sizes;
+    in property <bool> can-edit;
+
+    in-out property <bool> in-settings;
+    in property <bool> replaying;
+    in property <string> replay-text;
+    in property <[string]> limits;
+    in-out property <int> limit-index;
+    in property <bool> separate;
+    in property <bool> replay;
+    in property <[string]> lengths;
+    in-out property <int> length-index;
+    in property <[string]> replay-screens;
+    in-out property <int> replay-screen;
+    in property <bool> clicks;
+    in property <bool> keys-shown;
+    in property <bool> zoom;
+    in property <[Key]> keys;
+    in property <int> listening: -1;
+    in property <bool> at-start;
 
     callback pick-mode(string);
     callback pick-screen(int);
@@ -91,14 +115,19 @@ export component MainWindow inherits Window {
     callback show();
     callback copy-file();
     callback export(string);
+    callback make-fit(string);
+    callback edit();
+    callback save-replay();
+    callback listen(int);
+    callback heard(string);
 
     Flickable {
         interactive: self.content-height > self.height;
         content-width: root.width;
-        content-height: root.done ? finished.preferred-height : setup.preferred-height;
+        content-height: root.needed;
 
         setup := VerticalLayout {
-            visible: !root.done;
+            visible: !root.done && !root.in-settings;
             width: root.width;
             height: self.preferred-height;
             Rectangle {
@@ -161,30 +190,62 @@ export component MainWindow inherits Window {
                 if root.microphone: ComboBox { model: root.microphones; current-index <=> root.microphone-index; selected => { root.options-changed(); } accessible-label: "Microphone"; }
                 HorizontalLayout {
                     spacing: 10px;
-                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Save as"; } ComboBox { min-width: 0px; model: root.formats; current-index <=> root.format-index; selected => { root.options-changed(); } accessible-label: "Save as"; } }
-                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Quality"; } ComboBox { min-width: 0px; model: ["Small file", "Balanced", "High"]; current-index <=> root.quality-index; selected => { root.options-changed(); } accessible-label: "Quality"; } }
-                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Frame rate"; } ComboBox { min-width: 0px; model: root.rates; current-index <=> root.rate-index; selected => { root.options-changed(); } accessible-label: "Frame rate"; } }
+                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Save as"; } ComboBox { min-width: 0px; preferred-width: 0px; model: root.formats; current-index <=> root.format-index; selected => { root.options-changed(); } accessible-label: "Save as"; } }
+                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Quality"; } ComboBox { min-width: 0px; preferred-width: 0px; model: ["Small file", "Balanced", "High"]; current-index <=> root.quality-index; selected => { root.options-changed(); } accessible-label: "Quality"; } }
+                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Frame rate"; } ComboBox { min-width: 0px; preferred-width: 0px; model: root.rates; current-index <=> root.rate-index; selected => { root.options-changed(); } accessible-label: "Frame rate"; } }
                 }
                 Quiet { text: root.format-hint; wrap: word-wrap; }
-                CheckBox { text: "Copy the file when finished, ready to paste"; checked: root.copy; toggled => { root.toggle("copy"); } }
                 Big { text: root.starting ? "Starting…" : "Start recording"; enabled: !root.starting; clicked => { root.record(); } }
                 if root.problem != "": Text { text: root.problem; color: Theme.trouble; font-weight: 600; wrap: word-wrap; }
                 Quiet { text: root.keys-hint; horizontal-alignment: center; }
+                if root.replaying: Rectangle {
+                    border-radius: 8px;
+                    background: Theme.wash;
+                    HorizontalLayout {
+                        padding: 8px; padding-left: 14px;
+                        spacing: 10px;
+                        Text { text: root.replay-text; color: Theme.ink; font-weight: 600; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; Plain { text: "Save replay"; clicked => { root.save-replay(); } } }
+                    }
+                }
                 HorizontalLayout {
                     spacing: 8px;
-                    Quiet { text: root.folder; overflow: elide; horizontal-stretch: 1; }
-                    Link { text: "Change folder"; clicked => { root.change-folder(); } }
-                }
-                VerticalLayout {
-                    spacing: 12px;
-                    Rectangle { height: 1px; background: Theme.edge; }
-                    Quiet { text: root.version; wrap: word-wrap; }
+                    Quiet { text: root.version; horizontal-stretch: 1; }
+                    Plain { text: "Settings"; clicked => { root.in-settings = true; } }
                 }
             }
         }
 
+        options := SettingsPage {
+            visible: root.in-settings;
+            width: root.width;
+            height: self.preferred-height;
+            folder: root.folder;
+            copy: root.copy;
+            limits: root.limits;
+            limit-index <=> root.limit-index;
+            separate: root.separate;
+            replay: root.replay;
+            lengths: root.lengths;
+            length-index <=> root.length-index;
+            replay-screens: root.replay-screens;
+            replay-screen <=> root.replay-screen;
+            clicks: root.clicks;
+            keys-shown: root.keys-shown;
+            zoom: root.zoom;
+            keys: root.keys;
+            listening: root.listening;
+            at-start: root.at-start;
+            back => { root.listen(-1); root.in-settings = false; }
+            change-folder => { root.change-folder(); }
+            toggle(what) => { root.toggle(what); }
+            changed => { root.options-changed(); }
+            listen(i) => { root.listen(i); }
+            heard(k) => { root.heard(k); }
+        }
+
         finished := VerticalLayout {
-            visible: root.done;
+            visible: root.done && !root.in-settings;
             width: root.width;
             height: self.preferred-height;
             Rectangle {
@@ -211,12 +272,22 @@ export component MainWindow inherits Window {
                     VerticalLayout { alignment: center; horizontal-stretch: 1; ProgressIndicator { height: 8px; progress: root.progress; } }
                     Link { text: "Cancel"; clicked => { root.cancel(); } }
                 }
-                if !root.saving && root.has-file: HorizontalLayout {
+                if !root.saving && (root.has-file || root.can-edit): HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    Plain { text: "Play"; clicked => { root.play(); } }
-                    Plain { text: "Show in folder"; clicked => { root.show(); } }
-                    Plain { text: root.copy-text; clicked => { root.copy-file(); } }
+                    if root.has-file: Plain { text: "Play"; clicked => { root.play(); } }
+                    if root.can-edit: Plain { text: "Edit"; clicked => { root.edit(); } }
+                    if root.has-file: Plain { text: "Show in folder"; clicked => { root.show(); } }
+                    if root.has-file: Plain { text: root.copy-text; clicked => { root.copy-file(); } }
+                }
+                if root.sizes.length > 0: VerticalLayout {
+                    spacing: 8px;
+                    Quiet { text: "Make it fit a size limit"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for c in root.sizes: Plain { text: c.name; size: 13px; pad: 11px; enabled: !root.saving; clicked => { root.make-fit(c.id); } }
+                    }
                 }
                 VerticalLayout {
                     spacing: 8px;

@@ -89,25 +89,37 @@ pub fn bgra_to_nv12(src: Bgra, w: usize, h: usize, dst: &mut [u8]) {
     });
 }
 
+/// Where a picture of one size lands inside another: how much it is scaled, and the space left and above.
+pub fn placement(sw: usize, sh: usize, w: usize, h: usize) -> (f64, usize, usize) {
+    let k = (w as f64 / sw as f64).min(h as f64 / sh as f64);
+    let side = |v: usize, most: usize| ((v as f64 * k).round() as usize).clamp(1, most);
+    (k, (w - side(sw, w)) / 2, (h - side(sh, h)) / 2)
+}
+
 /// Scales a picture to fit inside `w` by `h`, keeping its shape, with black bars. Used when a recorded window is resized.
 pub fn fit_into(src: Bgra, dst: &mut [u8], w: usize, h: usize) {
     dst.fill(0);
     if src.width == 0 || src.height == 0 {
         return;
     }
-    let (sw, sh) = (src.width, src.height);
-    let k = (w as f64 / sw as f64).min(h as f64 / sh as f64);
-    let ow = ((sw as f64 * k).round() as usize).clamp(1, w);
-    let oh = ((sh as f64 * k).round() as usize).clamp(1, h);
-    let (ox, oy) = ((w - ow) / 2, (h - oh) / 2);
-    let place = |i: usize, from: usize, to: usize| {
-        let f = (((i as f64 + 0.5) * from as f64 / to as f64 - 0.5) * 256.0).clamp(0.0, ((from - 1) * 256) as f64) as usize;
-        (f >> 8, ((f >> 8) + 1).min(from - 1), (f & 255) as u32)
+    let (_, ox, oy) = placement(src.width, src.height, w, h);
+    scale(src, [0.0, 0.0, src.width as f64, src.height as f64], dst, w, (ox, oy, w - 2 * ox, h - 2 * oy));
+}
+
+/// Fills `w` by `h` with one part of a picture: left, top, width and height.
+pub fn zoom_into(src: Bgra, part: [f64; 4], dst: &mut [u8], w: usize, h: usize) {
+    scale(src, part, dst, w, (0, 0, w, h));
+}
+
+fn scale(src: Bgra, [px, py, pw, ph]: [f64; 4], dst: &mut [u8], w: usize, (ox, oy, ow, oh): (usize, usize, usize, usize)) {
+    let place = |i: usize, start: f64, from: f64, to: usize, most: usize| {
+        let f = ((start + (i as f64 + 0.5) * from / to as f64 - 0.5) * 256.0).clamp(0.0, ((most - 1) * 256) as f64) as usize;
+        (f >> 8, ((f >> 8) + 1).min(most - 1), (f & 255) as u32)
     };
-    let columns: Vec<_> = (0..ow).map(|x| place(x, sw, ow)).collect();
+    let columns: Vec<_> = (0..ow).map(|x| place(x, px, pw, ow, src.width)).collect();
     pool().install(|| {
         dst[oy * w * 4..][..oh * w * 4].par_chunks_mut(w * 4).enumerate().for_each(|(y, line)| {
-            let (y0, y1, wy) = place(y, sh, oh);
+            let (y0, y1, wy) = place(y, py, ph, oh, src.height);
             let (r0, r1) = (src.row(y0), src.row(y1));
             for (o, &(x0, x1, wx)) in line[ox * 4..].as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
                 for c in 0..3 {
@@ -117,4 +129,84 @@ pub fn fit_into(src: Bgra, dst: &mut [u8], w: usize, h: usize) {
             }
         });
     });
+}
+
+/// An NV12 picture that simple shapes can be painted onto.
+pub struct Nv12<'a> {
+    data: &'a mut [u8],
+    w: usize,
+    h: usize,
+}
+
+pub type Rgb = [u8; 3];
+
+impl<'a> Nv12<'a> {
+    pub fn new(data: &'a mut [u8], w: usize, h: usize) -> Self {
+        assert!(data.len() == w * h * 3 / 2);
+        Self { data, w, h }
+    }
+
+    /// Paints `color` over an area, as strongly as `cover` says for each point (0 to 1).
+    pub fn paint(&mut self, [left, top, right, bottom]: [f64; 4], color: Rgb, cover: impl Fn(f64, f64) -> f64) {
+        let edge = |v: f64, most: usize| v.clamp(0.0, most as f64) as usize;
+        let (x0, x1) = (edge(left.floor(), self.w) & !1, edge(right.ceil() + 1.0, self.w) & !1);
+        let (y0, y1) = (edge(top.floor(), self.h) & !1, edge(bottom.ceil() + 1.0, self.h) & !1);
+        let [r, g, b] = color.map(f64::from);
+        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let (y, u, v) = (16.0 + l * 219.0 / 255.0, 128.0 + (b - l) / 1.8556 * 224.0 / 255.0, 128.0 + (r - l) / 1.5748 * 224.0 / 255.0);
+        let mix = |old: &mut u8, new: f64, a: f64| *old = (f64::from(*old) + (new - f64::from(*old)) * a + 0.5) as u8;
+        let (luma, chroma) = self.data.split_at_mut(self.w * self.h);
+        for row in (y0..y1).step_by(2) {
+            for x in (x0..x1).step_by(2) {
+                let mut sum = 0.0;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let a = cover((x + dx) as f64 + 0.5, (row + dy) as f64 + 0.5).clamp(0.0, 1.0);
+                    if a > 0.0 {
+                        mix(&mut luma[(row + dy) * self.w + x + dx], y, a);
+                        sum += a;
+                    }
+                }
+                if sum > 0.0 {
+                    let at = row / 2 * self.w + x;
+                    mix(&mut chroma[at], u, sum / 4.0);
+                    mix(&mut chroma[at + 1], v, sum / 4.0);
+                }
+            }
+        }
+    }
+
+    /// A ring, or a filled circle when `thick` is at least the radius.
+    pub fn ring(&mut self, x: f64, y: f64, radius: f64, thick: f64, color: Rgb, strength: f64) {
+        self.paint([x - radius - 1.0, y - radius - 1.0, x + radius + 1.0, y + radius + 1.0], color, |px, py| {
+            let d = (px - x).hypot(py - y);
+            (radius - d + 0.5).clamp(0.0, 1.0) * (d - (radius - thick) + 0.5).clamp(0.0, 1.0) * strength
+        });
+    }
+
+    pub fn rounded(&mut self, [x, y, w, h]: [f64; 4], corner: f64, color: Rgb, strength: f64) {
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        self.paint([x, y, x + w, y + h], color, |px, py| {
+            let (dx, dy) = (((px - cx).abs() - w / 2.0 + corner).max(0.0), ((py - cy).abs() - h / 2.0 + corner).max(0.0));
+            (corner - dx.hypot(dy) + 0.5).clamp(0.0, 1.0) * strength
+        });
+    }
+
+    /// Paints a shape given as one strength for each pixel, such as text.
+    pub fn stamp(&mut self, x: f64, y: f64, shape: &Shape, color: Rgb, strength: f64) {
+        let (x, y) = (x.round(), y.round());
+        self.paint([x, y, x + shape.width as f64, y + shape.height as f64], color, |px, py| {
+            let (sx, sy) = (px - x, py - y);
+            if sx < 0.0 || sy < 0.0 || sx >= shape.width as f64 || sy >= shape.height as f64 {
+                return 0.0;
+            }
+            f64::from(shape.cover[sy as usize * shape.width + sx as usize]) / 255.0 * strength
+        });
+    }
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Shape {
+    pub width: usize,
+    pub height: usize,
+    pub cover: Vec<u8>,
 }

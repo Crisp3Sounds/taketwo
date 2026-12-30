@@ -4,6 +4,7 @@ use super::SAMPLE_RATE;
 use std::io::{Result, Write};
 
 pub const VIDEO: u8 = 1;
+/// The first sound track. Others follow it.
 pub const AUDIO: u8 = 2;
 
 pub struct MkvWriter<W: Write> {
@@ -43,7 +44,7 @@ impl<W: Write> MkvWriter<W> {
         self.out
     }
 
-    pub fn write_header(&mut self, width: usize, height: usize, audio: bool) -> Result<()> {
+    pub fn write_header(&mut self, width: usize, height: usize, sounds: usize) -> Result<()> {
         let mut b = Vec::new();
         element(&mut b, 0x1A45_DFA3, |b| {
             uint(b, 0x4286, 1);
@@ -61,8 +62,8 @@ impl<W: Write> MkvWriter<W> {
             bytes(b, 0x4D80, b"Taketwo");
             bytes(b, 0x5741, b"Taketwo");
         });
-        element(&mut b, 0x1654_AE6B, |tracks| {
-            element(tracks, 0xAE, |t| {
+        element(&mut b, 0x1654_AE6B, |list| {
+            element(list, 0xAE, |t| {
                 uint(t, 0xD7, VIDEO.into());
                 uint(t, 0x73C5, 1);
                 uint(t, 0x83, 1);
@@ -79,10 +80,10 @@ impl<W: Write> MkvWriter<W> {
                     });
                 });
             });
-            if audio {
-                element(tracks, 0xAE, |t| {
-                    uint(t, 0xD7, AUDIO.into());
-                    uint(t, 0x73C5, 2);
+            for n in 0..sounds as u8 {
+                element(list, 0xAE, |t| {
+                    uint(t, 0xD7, (AUDIO + n).into());
+                    uint(t, 0x73C5, (AUDIO + n).into());
                     uint(t, 0x83, 2);
                     uint(t, 0x9C, 0);
                     bytes(t, 0x86, b"A_PCM/FLOAT/IEEE");

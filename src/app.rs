@@ -2,14 +2,16 @@
 
 use crate::win::{
     Handle, audio, clipboard,
-    ffmpeg::{self, Ended},
+    ffmpeg::{self, Ended, Facts},
+    input::Shortcut,
     log,
     recorder::{Event, Options, Recorder, Take},
-    settings::{RATES, Settings},
+    settings::{self, LIMITS, RATES, REPLAYS, Settings},
     shell::{Command, Shell, State, Switch},
     targets::{self, Monitor, Rect, Target, Window},
     wide,
 };
+use crate::editor::Editor;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel, Model, Weak};
 use std::{
@@ -22,7 +24,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use taketwo_core::formats::{FORMATS, Format, format};
 use windows::{
@@ -77,6 +79,15 @@ struct App {
     in_front: Cell<bool>,
     menu: Arc<Mutex<State>>,
     shell: Shell,
+    replay: RefCell<Option<Recorder>>,
+    /// Which run of instant replay is the current one, when it began, and how often it ended early.
+    replay_run: Cell<u64>,
+    replay_began: Cell<Option<Instant>>,
+    replay_trouble: Cell<u32>,
+    replay_timer: Timer,
+    replay_saving: Cell<bool>,
+    taken: RefCell<Vec<Shortcut>>,
+    editor: RefCell<Option<Rc<Editor>>>,
 }
 
 pub fn run(background: bool) {
@@ -128,10 +139,20 @@ fn open(background: bool) -> Result<(), slint::PlatformError> {
         in_front: Cell::default(),
         menu: menu.clone(),
         shell: Shell::start(menu, |c| ui(move |a| a.command(c))),
+        replay: RefCell::default(),
+        replay_run: Cell::default(),
+        replay_began: Cell::default(),
+        replay_trouble: Cell::default(),
+        replay_timer: Timer::default(),
+        replay_saving: Cell::default(),
+        taken: RefCell::default(),
+        editor: RefCell::default(),
     });
     APP.with(|a| a.set(app.clone()).ok());
     app.connect();
     app.load_settings();
+    app.set_keys();
+    let _ = fs::remove_dir_all(ffmpeg::session().join("replay"));
     std::thread::spawn(|| match ffmpeg::path() {
         Ok(_) => _ = ffmpeg::best_encoder(),
         Err(e) => log::write(format_args!("FFmpeg: {e}")),
@@ -142,6 +163,7 @@ fn open(background: bool) -> Result<(), slint::PlatformError> {
     }
     app.load_targets();
     app.recover();
+    app.run_replay();
     let ticker = Timer::default();
     let ticks = Cell::new(0u32);
     let weak = Rc::downgrade(&app);
@@ -152,11 +174,15 @@ fn open(background: bool) -> Result<(), slint::PlatformError> {
         }
     });
     slint::run_event_loop_until_quit()?;
+    app.stop_replay();
     app.shell.close();
+    // Give instant replay a moment to clear up after itself.
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = fs::remove_dir_all(ffmpeg::session().join("replay"));
     Ok(())
 }
 
-fn window_of(w: &slint::Window) -> Option<Handle> {
+pub fn window_of(w: &slint::Window) -> Option<Handle> {
     match w.window_handle().window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(Handle(h.hwnd.get())),
         _ => None,
@@ -168,11 +194,11 @@ fn hide_from_video(w: Handle, on: bool) {
     let _ = unsafe { SetWindowDisplayAffinity(w.window(), if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
 }
 
-fn image(width: u32, height: u32, rgba: &[u8]) -> Image {
+pub fn image(width: u32, height: u32, rgba: &[u8]) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, width, height))
 }
 
-fn list<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
+pub fn list<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from_iter(items))
 }
 
@@ -241,8 +267,15 @@ impl App {
             "cursor" => Switch::Cursor,
             "sound" => Switch::Sound,
             "microphone" => Switch::Microphone,
-            _ => Switch::Copy,
+            "copy" => Switch::Copy,
+            "replay" => Switch::Replay,
+            other => return a.toggle_setting(other),
         }));
+        on!(on_make_fit, |a, mb| a.export(&FORMATS[0], mb.parse().unwrap_or(0), false));
+        on!(on_edit, |a| a.edit());
+        on!(on_save_replay, |a| a.save_replay());
+        on!(on_listen, |a, i| a.listen(i));
+        on!(on_heard, |a, k| a.heard(&k));
         on!(on_options_changed, |a| a.options_changed());
         on!(on_record, |a| a.start(None));
         on!(on_change_folder, |a| a.change_folder());
@@ -258,7 +291,7 @@ impl App {
             unsafe { ShellExecuteW(None, None, w!("explorer.exe"), &wide(args), None, SW_SHOWNORMAL) };
         });
         on!(on_copy_file, |a| a.copy_saved());
-        on!(on_export, |a, id| a.export(format(&id), false));
+        on!(on_export, |a, id| a.export(format(&id), 0, false));
         let weak = Rc::downgrade(self);
         u.window().on_close_requested(move || {
             if let Some(a) = weak.upgrade() {
@@ -286,9 +319,14 @@ impl App {
         u.set_rate_index(RATES.iter().position(|&r| r == s.fps).unwrap_or(1) as i32);
         u.set_quality_index(s.quality as i32);
         u.set_version(format!("Taketwo {VERSION}").into());
-        if !self.shell.keys {
-            u.set_keys_hint("Another app is using Ctrl+Shift+F9 or F10, so shortcuts may not work.".into());
-        }
+        u.set_limits(list(LIMITS.iter().map(|&m| SharedString::from(if m == 0 { "No limit".into() } else { format!("{m} MB") }))));
+        u.set_limit_index(LIMITS.iter().position(|&m| m == s.size_limit).unwrap_or(0) as i32);
+        u.set_lengths(list(REPLAYS.iter().map(|r| SharedString::from(r.1))));
+        u.set_length_index(REPLAYS.iter().position(|r| r.0 == s.replay_seconds).unwrap_or(1) as i32);
+        u.set_replay_screens(list(std::iter::once("Main screen".into()).chain(targets::monitors().iter().map(|m| SharedString::from(format!("Monitor {}", m.number))))));
+        u.set_replay_screen(s.replay_monitor as i32);
+        u.set_sizes(list([10, 25, 50, 100].map(|m| Chip { name: format!("Under {m} MB").into(), id: m.to_string().into() })));
+        u.set_at_start(settings::starts_with_windows());
         self.show_options();
     }
 
@@ -402,7 +440,7 @@ impl App {
         let front = window_of(self.ui.window()).is_some_and(|w| unsafe { GetForegroundWindow() } == w.window());
         let came = front && !self.in_front.replace(front);
         self.in_front.set(front);
-        if self.ui.get_done() || self.recorder.borrow().is_some() {
+        if self.ui.get_done() || self.ui.get_in_settings() || self.recorder.borrow().is_some() {
             return;
         }
         if came {
@@ -414,7 +452,7 @@ impl App {
 
     // ---- Options ----
 
-    fn toggle(&self, what: Switch) {
+    fn toggle(self: &Rc<Self>, what: Switch) {
         {
             let mut s = self.settings.borrow_mut();
             let it = match what {
@@ -422,14 +460,46 @@ impl App {
                 Switch::Sound => &mut s.system_sound,
                 Switch::Microphone => &mut s.microphone,
                 Switch::Copy => &mut s.copy_when_done,
+                Switch::Replay => &mut s.replay,
             };
             *it = !*it;
             s.save();
         }
         self.show_options();
+        if !matches!(what, Switch::Copy) {
+            self.replay_trouble.set(0);
+            self.run_replay();
+        }
     }
 
-    fn options_changed(&self) {
+    /// The switches that are only on the settings page.
+    fn toggle_setting(self: &Rc<Self>, what: &str) {
+        if what == "start" {
+            let on = !settings::starts_with_windows();
+            if !settings::start_with_windows(on) {
+                log::write("Windows didn't let Taketwo change what starts with it.");
+            }
+            return self.ui.set_at_start(settings::starts_with_windows());
+        }
+        {
+            let mut s = self.settings.borrow_mut();
+            let it = match what {
+                "separate" => &mut s.separate_tracks,
+                "clicks" => &mut s.show_clicks,
+                "keys" => &mut s.show_keys,
+                _ => &mut s.zoom,
+            };
+            *it = !*it;
+            s.save();
+        }
+        self.show_options();
+        if what == "separate" {
+            self.run_replay();
+        }
+    }
+
+    fn options_changed(self: &Rc<Self>) {
+        let before = self.settings.borrow().clone();
         {
             let mut s = self.settings.borrow_mut();
             let at = |i: i32| i.max(0) as usize;
@@ -439,9 +509,17 @@ impl App {
             if let Some((id, _)) = self.mics.borrow().get(at(self.ui.get_microphone_index())) {
                 s.microphone_id = (!id.is_empty()).then(|| id.clone());
             }
+            s.size_limit = LIMITS[at(self.ui.get_limit_index()).min(LIMITS.len() - 1)];
+            s.replay_seconds = REPLAYS[at(self.ui.get_length_index()).min(REPLAYS.len() - 1)].0;
+            s.replay_monitor = at(self.ui.get_replay_screen());
             s.save();
         }
         self.show_options();
+        let s = self.settings.borrow().clone();
+        if (before.quality, before.fps, before.microphone_id, before.replay_seconds, before.replay_monitor) != (s.quality, s.fps, s.microphone_id, s.replay_seconds, s.replay_monitor) {
+            self.replay_trouble.set(0);
+            self.run_replay();
+        }
     }
 
     fn show_options(&self) {
@@ -450,6 +528,13 @@ impl App {
         u.set_sound(s.system_sound);
         u.set_microphone(s.microphone);
         u.set_copy(s.copy_when_done);
+        u.set_separate(s.separate_tracks);
+        u.set_replay(s.replay);
+        u.set_clicks(s.show_clicks);
+        u.set_keys_shown(s.show_keys);
+        u.set_zoom(s.zoom);
+        let back = REPLAYS.iter().find(|r| r.0 == s.replay_seconds).map_or("30 seconds", |r| r.1);
+        u.set_replay_text(format!("Instant replay is keeping the last {back}.").into());
         if s.microphone && self.mics.borrow().is_empty() {
             let mut mics = vec![(String::new(), "Default microphone".to_owned())];
             mics.extend(audio::microphones());
@@ -458,7 +543,9 @@ impl App {
             *self.mics.borrow_mut() = mics;
         }
         let f = format(&s.format);
-        u.set_format_hint(format!("{}{}", f.hint, self.rate_hint(f, s.fps)).into());
+        let limited = limited(f, s.size_limit);
+        let hint = if limited { format!("Saved as MP4, under {} MB.", s.size_limit) } else { f.hint.into() };
+        u.set_format_hint(format!("{hint}{}", self.rate_hint(f, s.fps)).into());
         u.set_folder(s.folder.to_string_lossy().as_ref().into());
         u.set_problem(SharedString::new());
         drop(s);
@@ -541,9 +628,13 @@ impl App {
             }
             targets::bring_up(w);
         }
+        self.close_editor();
+        self.ui.set_in_settings(false);
         self.starting.set(true);
         self.ui.set_starting(true);
         self.delete_master();
+        self.stop_replay();
+        let ours = keys(&s).into_iter().map(|k| k.0).collect();
         let options = Options {
             target,
             cursor: s.cursor,
@@ -552,6 +643,12 @@ impl App {
             microphone_id: s.microphone_id,
             fps: s.fps,
             quality: s.quality,
+            separate: s.separate_tracks,
+            clicks: s.show_clicks,
+            keys: s.show_keys,
+            zoom: s.zoom,
+            ours,
+            replay: None,
         };
         let recorder = Recorder::start(options, |e| ui(move |a| a.recording(e)));
         if let Err(e) = self.show_bar(&recorder) {
@@ -576,14 +673,16 @@ impl App {
                 }
                 self.tell_menu();
                 self.shell.refresh();
+                self.run_replay();
                 match done {
                     Ok(t) => {
                         self.exported.set(false);
                         self.finished(t, None);
                         self.come_forward();
                         let f = format(&self.settings.borrow().format);
-                        let sound = self.take.borrow().as_ref().is_some_and(|t| t.has_audio);
-                        self.export(if f.audio_only && !sound { &FORMATS[0] } else { f }, true);
+                        let sound = self.take.borrow().as_ref().is_some_and(|t| t.tracks > 0);
+                        let limit = self.settings.borrow().size_limit;
+                        self.export(if f.audio_only && !sound { &FORMATS[0] } else { f }, if limited(f, limit) { limit } else { 0 }, true);
                     }
                     Err(e) => {
                         log::write(format_args!("Recording: {e}"));
@@ -681,8 +780,9 @@ impl App {
         u.set_done_title(title.unwrap_or("Recording finished").into());
         u.set_done_text(length(t.seconds).into());
         u.set_done_note(t.warning.clone().unwrap_or_default().into());
-        u.set_chips(list(FORMATS.iter().filter(|f| t.has_audio || !f.audio_only).map(|f| Chip { name: f.name.into(), id: f.id.into() })));
+        u.set_chips(list(FORMATS.iter().filter(|f| t.tracks > 0 || !f.audio_only).map(|f| Chip { name: f.name.into(), id: f.id.into() })));
         u.set_still(Image::default());
+        u.set_can_edit(t.seconds > 0.2);
         let master = t.master.clone();
         *self.take.borrow_mut() = Some(t);
         std::thread::spawn(move || {
@@ -697,7 +797,8 @@ impl App {
     }
 
     /// `first` is the save that follows a recording by itself.
-    fn export(&self, f: &'static Format, first: bool) {
+    /// `limit` in megabytes makes an MP4 no bigger than that; 0 means any size.
+    fn export(&self, f: &'static Format, limit: u32, first: bool) {
         let Some(t) = self.take.borrow().clone() else { return };
         if self.exporting.borrow().is_some() {
             return;
@@ -707,25 +808,27 @@ impl App {
         let u = &self.ui;
         u.set_progress(0.0);
         u.set_saving(true);
-        u.set_done_title(format!("Saving {}", f.name).into());
+        u.set_done_title(if limit > 0 { format!("Saving under {limit} MB") } else { format!("Saving {}", f.name) }.into());
         u.set_done_text(length(t.seconds).into());
         self.tell_menu();
         let folder = self.settings.borrow().folder.clone();
         std::thread::spawn(move || {
-            let made = (|| {
-                fs::create_dir_all(&folder)?;
-                let mut file = folder.join(format!("{}{}", t.name, f.ext));
-                let mut n = 2;
-                while file.exists() {
-                    file = folder.join(format!("{} ({n}){}", t.name, f.ext));
-                    n += 1;
-                }
-                let progress = |p: f64| ui(move |a| a.ui.set_progress(p as f32));
-                ffmpeg::export(&t.master, &file, f, t.has_audio, t.seconds, &progress, &cancel)?;
-                Ok(file)
-            })();
+            let made = save(&t, &folder, f, limit, &|p| ui(move |a| a.ui.set_progress(p as f32)), &cancel);
             ui(move |a| a.export_done(f, made, first));
         });
+    }
+
+    fn show_saved(&self, f: &Format, file: PathBuf) -> String {
+        self.exported.set(true);
+        let u = &self.ui;
+        let seconds = self.take.borrow().as_ref().map_or(0.0, |t| t.seconds);
+        let bytes = fs::metadata(&file).map_or(0, |m| m.len());
+        u.set_done_title(format!("{} saved", if file.extension().is_some_and(|e| e == "mp4") { "MP4" } else { f.name }).into());
+        let text = format!("{}\n{}, {}", file.file_name().unwrap_or_default().to_string_lossy(), length(seconds), size(bytes));
+        u.set_done_text(text.as_str().into());
+        u.set_has_file(true);
+        *self.saved.borrow_mut() = Some(file);
+        text
     }
 
     fn export_done(&self, f: &Format, made: Result<PathBuf, Ended>, first: bool) {
@@ -734,14 +837,7 @@ impl App {
         u.set_saving(false);
         match made {
             Ok(file) => {
-                self.exported.set(true);
-                let seconds = self.take.borrow().as_ref().map_or(0.0, |t| t.seconds);
-                let bytes = fs::metadata(&file).map_or(0, |m| m.len());
-                u.set_done_title(format!("{} saved", f.name).into());
-                let text = format!("{}\n{}, {}", file.file_name().unwrap_or_default().to_string_lossy(), length(seconds), size(bytes));
-                u.set_done_text(text.as_str().into());
-                u.set_has_file(true);
-                *self.saved.borrow_mut() = Some(file.clone());
+                let text = self.show_saved(f, file.clone());
                 if first && self.settings.borrow().copy_when_done {
                     let note = if clipboard::copy_file(&file) { "Copied. Paste it anywhere with Ctrl+V." } else { "It couldn't be copied. Press Copy file to try again." };
                     u.set_done_text(format!("{text}\n{note}").into());
@@ -760,6 +856,224 @@ impl App {
         self.tell_menu();
         if self.close_when_done.get() {
             self.quit();
+        }
+    }
+
+    // ---- Instant replay ----
+
+    /// Starts, restarts or stops instant replay, whichever the settings ask for now.
+    fn run_replay(self: &Rc<Self>) {
+        self.stop_replay();
+        let s = self.settings.borrow().clone();
+        // A recording takes its place, so the PC never records twice at once.
+        if !s.replay || self.recorder.borrow().is_some() || self.starting.get() || self.close_when_done.get() {
+            return;
+        }
+        let screens = targets::monitors();
+        let screen = screens.iter().find(|m| m.number == s.replay_monitor).or(screens.iter().find(|m| m.primary)).or(screens.first()).cloned();
+        let run = self.replay_run.get() + 1;
+        self.replay_run.set(run);
+        self.replay_began.set(Some(Instant::now()));
+        let options = Options {
+            target: Target::Monitors(screen.into_iter().collect()),
+            cursor: s.cursor,
+            system_sound: s.system_sound,
+            microphone: s.microphone,
+            microphone_id: s.microphone_id,
+            fps: s.fps.min(60),
+            quality: s.quality,
+            separate: s.separate_tracks,
+            clicks: false,
+            keys: false,
+            zoom: false,
+            ours: Vec::new(),
+            replay: Some(s.replay_seconds),
+        };
+        *self.replay.borrow_mut() = Some(Recorder::start(options, move |e| ui(move |a| a.replay_event(run, e))));
+    }
+
+    fn stop_replay(&self) {
+        self.replay_timer.stop();
+        self.replay_run.set(self.replay_run.get() + 1);
+        if let Some(r) = self.replay.borrow_mut().take() {
+            r.stop();
+        }
+        self.ui.set_replaying(false);
+        self.tell_menu();
+    }
+
+    fn replay_event(self: &Rc<Self>, run: u64, e: Event) {
+        if run != self.replay_run.get() {
+            return;
+        }
+        match e {
+            Event::Started => {
+                self.ui.set_replaying(true);
+                self.tell_menu();
+            }
+            Event::Finished(done) => {
+                // A screen was unplugged, the PC slept or the graphics driver restarted. Try again, but not forever.
+                if let Err(e) = done {
+                    log::write(format_args!("Instant replay: {e}"));
+                }
+                self.stop_replay();
+                let quick = self.replay_began.get().is_none_or(|t| t.elapsed() < Duration::from_secs(30));
+                self.replay_trouble.set(if quick { self.replay_trouble.get() + 1 } else { 0 });
+                if self.replay_trouble.get() >= 4 {
+                    self.shell.say("Instant replay has stopped", "It couldn't record the screen. Turn it off and on in Settings to try again.");
+                    return;
+                }
+                let weak = Rc::downgrade(self);
+                self.replay_timer.start(TimerMode::SingleShot, Duration::from_secs(3), move || _ = weak.upgrade().map(|a| a.run_replay()));
+            }
+        }
+    }
+
+    /// Saves the last moments without getting in the way of whatever is on screen.
+    fn save_replay(self: &Rc<Self>) {
+        let Some(r) = self.replay.borrow().clone() else {
+            if self.recorder.borrow().is_none() {
+                self.shell.say("Instant replay is off", "Turn it on in Taketwo's settings first.");
+            }
+            return;
+        };
+        if self.replay_saving.replace(true) {
+            return;
+        }
+        let s = self.settings.borrow().clone();
+        std::thread::spawn(move || {
+            let made = (|| {
+                let t = r.save_replay(f64::from(s.replay_seconds))?;
+                let f = format(&s.format);
+                let f = if f.audio_only && t.tracks == 0 { &FORMATS[0] } else { f };
+                let limit = if limited(f, s.size_limit) { s.size_limit } else { 0 };
+                match save(&t, &s.folder, f, limit, &|_| {}, &AtomicBool::new(false)) {
+                    Ok(file) => Ok((t, file, f)),
+                    Err(Ended::Failed(e)) => Err(e),
+                    Err(Ended::Cancelled) => Err("Cancelled".into()),
+                }
+            })();
+            ui(move |a| {
+                a.replay_saving.set(false);
+                match made {
+                    Ok((t, file, f)) => {
+                        let copied = s.copy_when_done && clipboard::copy_file(&file);
+                        let long = length(t.seconds);
+                        a.shell.say("Replay saved", &format!("The last {long}{}", if copied { ", copied and ready to paste." } else { ", in your recordings folder." }));
+                        // Opening the window shows it, unless something else is going on there.
+                        if a.busy() || a.editor.borrow().is_some() {
+                            let _ = fs::remove_file(&t.master);
+                            return;
+                        }
+                        a.delete_master();
+                        a.finished(t, None);
+                        a.show_saved(f, file);
+                    }
+                    Err(e) => {
+                        log::write(format_args!("Replay: {e}"));
+                        a.shell.say("The replay wasn't saved", &e.0);
+                    }
+                }
+            });
+        });
+    }
+
+    // ---- Shortcuts ----
+
+    fn set_keys(&self) {
+        let s = self.settings.borrow().clone();
+        *self.taken.borrow_mut() = self.shell.set_keys(keys(&s));
+        let taken = self.taken.borrow();
+        for t in &*taken {
+            log::write(format_args!("Another app uses {t}"));
+        }
+        let row = |name: &str, note: &str, keys: &str| Key { name: name.into(), note: note.into(), keys: keys.into(), taken: Shortcut::parse(keys).is_some_and(|k| taken.contains(&k)) };
+        self.ui.set_keys(list([
+            row("Start and stop", "", &s.record_key),
+            row("Pause", "", &s.pause_key),
+            row("Save instant replay", "", &s.replay_key),
+            row("Zoom", "", &s.zoom_key),
+        ]));
+        self.ui.set_keys_hint(
+            match Shortcut::parse(&s.record_key) {
+                None => String::new(),
+                Some(k) if taken.contains(&k) => format!("Another app is using {k}. Pick different keys in Settings."),
+                Some(k) => format!("{k} starts and stops from anywhere."),
+            }
+            .into(),
+        );
+    }
+
+    /// Waits for new keys for one of the shortcuts. -1 stops waiting.
+    fn listen(&self, which: i32) {
+        self.ui.set_listening(which);
+        if which >= 0 {
+            // Otherwise pressing the keys in use now would start a recording.
+            self.shell.set_keys(Vec::new());
+        } else {
+            self.set_keys();
+        }
+    }
+
+    fn heard(&self, text: &str) {
+        let which = self.ui.get_listening();
+        if which < 0 {
+            return;
+        }
+        let new = match text {
+            "\u{1b}" => return self.listen(-1),
+            "\u{7f}" | "\u{8}" => String::new(),
+            _ => match Shortcut::held() {
+                Some(k) if k.sensible() => k.to_string(),
+                _ => return, // only Ctrl so far, or a plain letter
+            },
+        };
+        {
+            let mut s = self.settings.borrow_mut();
+            let s = &mut *s;
+            for (i, k) in [&mut s.record_key, &mut s.pause_key, &mut s.replay_key, &mut s.zoom_key].into_iter().enumerate() {
+                if i as i32 == which {
+                    *k = new.clone();
+                } else if !new.is_empty() && *k == new {
+                    k.clear(); // each set of keys does one thing
+                }
+            }
+            s.save();
+        }
+        self.listen(-1);
+    }
+
+    // ---- Editing ----
+
+    fn edit(self: &Rc<Self>) {
+        let Some(t) = self.take.borrow().clone() else { return };
+        if self.busy() {
+            return;
+        }
+        if let Some(e) = &*self.editor.borrow() {
+            return e.come_forward();
+        }
+        match Editor::open(&t, window_of(self.ui.window()).unwrap_or_default(), |made| ui(move |a| a.edited(made))) {
+            Ok(e) => *self.editor.borrow_mut() = Some(e),
+            Err(e) => log::write(format_args!("Editor: {e}")),
+        }
+    }
+
+    fn edited(&self, made: Option<Take>) {
+        *self.editor.borrow_mut() = None;
+        let Some(t) = made else { return };
+        self.delete_master();
+        self.exported.set(false);
+        self.finished(t, None);
+        self.come_forward();
+        let s = self.settings.borrow().clone();
+        let f = format(&s.format);
+        self.export(f, if limited(f, s.size_limit) { s.size_limit } else { 0 }, true);
+    }
+
+    fn close_editor(&self) {
+        if let Some(e) = self.editor.borrow_mut().take() {
+            e.close();
         }
     }
 
@@ -789,14 +1103,14 @@ impl App {
                 .collect();
             found.sort();
             for (_, master) in found.into_iter().rev() {
-                let Some((seconds, has_audio)) = ffmpeg::measure(&master).filter(|m| m.0 > 0.0) else { continue };
+                let Some(Facts { seconds, size, fps, tracks }) = ffmpeg::measure(&master).filter(|m| m.seconds > 0.0) else { continue };
                 let name = recorded_at(&master).unwrap_or_else(|| "Recording recovered".into());
                 ui(move |a| {
                     if a.busy() || a.ui.get_done() {
                         return;
                     }
                     a.exported.set(false);
-                    a.finished(Take { master, has_audio, seconds, warning: None, name: name.clone() }, Some("Unsaved recording found"));
+                    a.finished(Take { master, tracks, size, fps, seconds, warning: None, name: name.clone() }, Some("Unsaved recording found"));
                     a.ui.set_done_text(format!("{name}, {}. Pick a format below to save it.", length(seconds)).into());
                 });
                 return;
@@ -819,6 +1133,7 @@ impl App {
         if self.exporting.borrow().is_some() {
             return;
         }
+        self.close_editor();
         self.delete_master();
         self.ui.set_done(false);
         self.load_targets();
@@ -868,6 +1183,8 @@ impl App {
             sound: s.system_sound,
             microphone: s.microphone,
             copy: s.copy_when_done,
+            replay: s.replay,
+            replaying: self.ui.get_replaying(),
         };
     }
 
@@ -880,6 +1197,12 @@ impl App {
             Command::RecordOrStop => self.start(None),
             Command::Stop => self.stop(),
             Command::Pause => self.pause(),
+            Command::SaveReplay => self.save_replay(),
+            Command::Zoom => {
+                if let Some(r) = &*self.recorder.borrow() {
+                    r.toggle_zoom();
+                }
+            }
             Command::Toggle(s) => self.toggle(s),
             Command::OpenFolder => {
                 let folder = self.settings.borrow().folder.clone();
@@ -894,6 +1217,7 @@ impl App {
     fn quit(&self) {
         if self.busy() {
             self.close_when_done.set(true);
+            self.stop_replay();
             return self.stop();
         }
         if self.exported.get() {
@@ -904,7 +1228,7 @@ impl App {
 }
 
 /// The part of the screen that isn't covered by the taskbar.
-fn work_area(near: Handle) -> Rect {
+pub fn work_area(near: Handle) -> Rect {
     unsafe {
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromWindow(near.window(), MONITOR_DEFAULTTOPRIMARY), &mut i);
@@ -917,4 +1241,35 @@ fn recorded_at(master: &Path) -> Option<String> {
     let stem = master.file_stem()?.to_str()?;
     let digits = |from: usize, to: usize| stem.get(from..to).filter(|s| s.bytes().all(|b| b.is_ascii_digit()));
     Some(format!("Recording {}-{}-{} {}-{}-{}", digits(0, 4)?, digits(4, 6)?, digits(6, 8)?, digits(9, 11)?, digits(11, 13)?, digits(13, 15)?))
+}
+
+/// The shortcuts that work everywhere, and what they do.
+fn keys(s: &Settings) -> Vec<(Shortcut, Command)> {
+    let all = [(&s.record_key, Command::RecordOrStop), (&s.pause_key, Command::Pause), (&s.replay_key, Command::SaveReplay), (&s.zoom_key, Command::Zoom)];
+    all.into_iter().filter_map(|(k, c)| Some((Shortcut::parse(k)?, c))).collect()
+}
+
+/// A size limit is for videos. Sound and small animations are left alone.
+fn limited(f: &Format, limit: u32) -> bool {
+    limit > 0 && !f.audio_only && !matches!(f.id, "gif" | "webp")
+}
+
+/// Makes a video file in the folder, under a name that isn't taken yet.
+fn save(t: &Take, folder: &Path, f: &Format, limit: u32, progress: &dyn Fn(f64), cancel: &AtomicBool) -> Result<PathBuf, Ended> {
+    fs::create_dir_all(folder)?;
+    let (name, ext) = if limit > 0 { (format!("{} under {limit} MB", t.name), ".mp4") } else { (t.name.clone(), f.ext) };
+    let mut file = folder.join(format!("{name}{ext}"));
+    let mut n = 2;
+    while file.exists() {
+        file = folder.join(format!("{name} ({n}){ext}"));
+        n += 1;
+    }
+    if limit > 0 {
+        // Sites count a megabyte as either 1,000,000 or 1,048,576 bytes. The smaller one is safe for both.
+        let facts = Facts { seconds: t.seconds, size: t.size, fps: t.fps, tracks: t.tracks };
+        ffmpeg::fit(&t.master, &file, u64::from(limit) * 1_000_000, facts, progress, cancel)?;
+    } else {
+        ffmpeg::export(&t.master, &file, f, t.tracks, t.seconds, progress, cancel)?;
+    }
+    Ok(file)
 }

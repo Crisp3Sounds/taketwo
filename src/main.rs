@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod editor;
+#[cfg(windows)]
 mod selftest;
 #[cfg(windows)]
 mod win;

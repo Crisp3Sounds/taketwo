@@ -1,7 +1,9 @@
 //! The icon by the clock and the system-wide shortcuts. They live on their own thread, so an open menu never holds anything up.
 
 use super::{
-    Handle, log,
+    Handle,
+    input::Shortcut,
+    log,
     targets::{self, Target},
     wide,
 };
@@ -11,7 +13,7 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F9, VK_F10},
+            Input::KeyboardAndMouse::UnregisterHotKey,
             Shell::*,
             WindowsAndMessaging::*,
         },
@@ -28,6 +30,8 @@ pub enum Command {
     Stop,
     Pause,
     Toggle(Switch),
+    SaveReplay,
+    Zoom,
     OpenFolder,
     Quit,
 }
@@ -38,6 +42,7 @@ pub enum Switch {
     Sound,
     Microphone,
     Copy,
+    Replay,
 }
 
 /// What the menu needs to know. The interface keeps it up to date.
@@ -50,12 +55,16 @@ pub struct State {
     pub sound: bool,
     pub microphone: bool,
     pub copy: bool,
+    pub replay: bool,
+    /// Whether instant replay has something to save.
+    pub replaying: bool,
 }
 
 struct Shared {
     state: Arc<Mutex<State>>,
     send: fn(Command),
     say: Mutex<(String, String)>,
+    keys: Mutex<Vec<(Shortcut, Command)>>,
     icons: [Handle; 2],
     taskbar_created: u32,
 }
@@ -66,21 +75,29 @@ const FROM_ICON: u32 = WM_APP + 77;
 const REFRESH: u32 = WM_APP + 78;
 const SAY: u32 = WM_APP + 79;
 const CLOSE: u32 = WM_APP + 80;
-const RECORD_KEY: i32 = 0x5301;
-const PAUSE_KEY: i32 = 0x5302;
+const KEYS: u32 = WM_APP + 81;
+const FIRST_KEY: i32 = 0x5301;
+const MOST_KEYS: i32 = 8;
 
 pub struct Shell {
     window: Handle,
-    /// False when another app already uses one of the shortcuts.
-    pub keys: bool,
 }
 
 impl Shell {
     pub fn start(state: Arc<Mutex<State>>, send: fn(Command)) -> Self {
         let (tell, ready) = mpsc::channel();
         std::thread::spawn(move || run(state, send, &tell));
-        let (window, keys) = ready.recv().unwrap_or_default();
-        Self { window, keys }
+        Self { window: ready.recv().unwrap_or_default() }
+    }
+
+    /// Sets which shortcuts work everywhere. Returns those that another app already uses.
+    pub fn set_keys(&self, keys: Vec<(Shortcut, Command)>) -> Vec<Shortcut> {
+        let Some(s) = SHARED.get() else { return Vec::new() };
+        let all: Vec<_> = keys.iter().map(|k| k.0).collect();
+        *s.keys.lock().unwrap() = keys;
+        let mut taken = 0;
+        unsafe { SendMessageTimeoutW(self.window.window(), KEYS, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, Some(&mut taken)) };
+        all.into_iter().enumerate().filter(|(i, _)| taken >> i & 1 == 1).map(|(_, k)| k).collect()
     }
 
     fn post(&self, message: u32) {
@@ -105,12 +122,13 @@ impl Shell {
     }
 }
 
-fn run(state: Arc<Mutex<State>>, send: fn(Command), tell: &mpsc::Sender<(Handle, bool)>) {
+fn run(state: Arc<Mutex<State>>, send: fn(Command), tell: &mpsc::Sender<Handle>) {
     unsafe {
         let _ = SHARED.set(Shared {
             state,
             send,
             say: Default::default(),
+            keys: Default::default(),
             icons: [include_bytes!("../../Assets/icon.ico").as_slice(), include_bytes!("../../Assets/recording.ico")].map(load),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         });
@@ -125,9 +143,7 @@ fn run(state: Arc<Mutex<State>>, send: fn(Command), tell: &mpsc::Sender<(Handle,
             }
         };
         icon(window, NIM_ADD, None);
-        let mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-        let keys = [(RECORD_KEY, VK_F9), (PAUSE_KEY, VK_F10)].map(|(id, key)| RegisterHotKey(Some(window), id, mods, key.0.into()).is_ok());
-        let _ = tell.send((Handle(window.0 as _), keys == [true; 2]));
+        let _ = tell.send(Handle(window.0 as _));
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);
@@ -189,11 +205,19 @@ extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             WM_RBUTTONUP => menu(window, s),
             _ => {}
         },
-        WM_HOTKEY => match w.0 as i32 {
-            RECORD_KEY => (s.send)(Command::RecordOrStop),
-            PAUSE_KEY => (s.send)(Command::Pause),
-            _ => {}
-        },
+        WM_HOTKEY => {
+            let command = s.keys.lock().unwrap().get((w.0 as i32 - FIRST_KEY).max(0) as usize).map(|k| k.1.clone());
+            if let Some(c) = command {
+                (s.send)(c);
+            }
+        }
+        KEYS => {
+            for id in 0..MOST_KEYS {
+                let _ = unsafe { UnregisterHotKey(Some(window), FIRST_KEY + id) };
+            }
+            let taken = s.keys.lock().unwrap().iter().take(MOST_KEYS as usize).enumerate().filter(|(i, k)| !k.0.register(window, FIRST_KEY + *i as i32)).map(|(i, _)| 1 << i).sum();
+            return LRESULT(taken);
+        }
         REFRESH => icon(window, NIM_MODIFY, None),
         SAY => {
             let said = std::mem::take(&mut *s.say.lock().unwrap());
@@ -266,6 +290,9 @@ fn menu(window: HWND, s: &Shared) {
             sub.line(p, &short(&x.title), Command::Record(Target::Window(x.handle)), false, true);
         }
         m.sub("Record a window", sub, state.ready && !windows.is_empty());
+        m.divider();
+        m.line(p, "Instant replay", Command::Toggle(Switch::Replay), state.replay, true);
+        m.line(p, "Save instant replay", Command::SaveReplay, false, state.replaying);
         m.divider();
         m.line(p, "Cursor", Command::Toggle(Switch::Cursor), state.cursor, true);
         m.line(p, "PC sound", Command::Toggle(Switch::Sound), state.sound, true);

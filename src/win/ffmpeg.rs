@@ -12,7 +12,7 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use taketwo_core::formats::{self, Format};
+use taketwo_core::formats::{self, Format, Hide};
 
 pub const CPU_ENCODER: &str = "libx264";
 static PACKED: &[u8] = include_bytes!("../../Assets/ffmpeg.br");
@@ -145,12 +145,12 @@ impl<E: Into<Problem>> From<E> for Ended {
 }
 
 /// Makes a file in another format from a recording, reporting progress from 0 to 1.
-pub fn export(master: &Path, output: &Path, format: &Format, audio: bool, seconds: f64, progress: &dyn Fn(f64), cancel: &AtomicBool) -> Result<(), Ended> {
+pub fn export(master: &Path, output: &Path, format: &Format, tracks: usize, seconds: f64, progress: &dyn Fn(f64), cancel: &AtomicBool) -> Result<(), Ended> {
     let name = output.file_stem().unwrap_or_default().to_string_lossy();
     let partial = output.with_file_name(format!(".{name}.partial{}", format.ext));
     let palette = session().join("palette.png");
     let text = |p: &Path| p.to_string_lossy().into_owned();
-    let runs = formats::export(&text(master), &text(&partial), format.id, audio, &text(&palette));
+    let runs = formats::export(&text(master), &text(&partial), format.id, tracks, &text(&palette));
     let count = runs.len() as f64;
     let done = (|| {
         for (n, run) in runs.iter().enumerate() {
@@ -164,7 +164,7 @@ pub fn export(master: &Path, output: &Path, format: &Format, audio: bool, second
     done
 }
 
-fn follow(run: &[String], seconds: f64, progress: &dyn Fn(f64), cancel: &AtomicBool, failure: &str) -> Result<(), Ended> {
+pub fn follow(run: &[String], seconds: f64, progress: &dyn Fn(f64), cancel: &AtomicBool, failure: &str) -> Result<(), Ended> {
     let mut ff = Run::start(run, true)?;
     let out = ff.child.stdout.take().expect("piped");
     // FFmpeg reports about twice a second, which is also how soon a cancel is noticed.
@@ -210,14 +210,94 @@ pub fn still(master: &Path) -> Option<Picture> {
     (rgba.len() == width as usize * height as usize * 4).then_some(Picture { width, height, rgba })
 }
 
-/// Length in seconds, and whether there is sound, of a recording that was cut off.
-pub fn measure(file: &Path) -> Option<(f64, bool)> {
+/// What FFmpeg says about a file: length, picture size, frame rate and sound tracks.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts {
+    pub seconds: f64,
+    pub size: (usize, usize),
+    pub fps: f64,
+    pub tracks: usize,
+}
+
+/// Reads through a whole recording, which also works for one that was cut off.
+pub fn measure(file: &Path) -> Option<Facts> {
     let a = args(["-hide_banner", "-nostdin", "-i", &file.to_string_lossy(), "-map", "0:v", "-c", "copy", "-f", "null", "-"]);
-    let mut r = Run::start(&a, false).inspect_err(|e| log::write(format_args!("Recover: {e}"))).ok()?;
+    let mut r = Run::start(&a, false).inspect_err(|e| log::write(format_args!("Measure: {e}"))).ok()?;
     r.finish(Duration::from_secs(120));
     let info = r.errors();
     let time = info.rsplit("time=").next()?.split_whitespace().next()?;
     let mut parts = time.split(':').map(|p| p.parse::<f64>().ok());
     let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
-    Some((h * 3600.0 + m * 60.0 + s, info.contains("Audio:")))
+    let input = info.split("Output #").next()?;
+    let video = input.lines().find(|l| l.contains("Video:"))?;
+    let size = video.split([' ', ',']).find_map(|w| {
+        let (a, b) = w.split_once('x')?;
+        Some((a.parse().ok().filter(|&v| v > 1)?, b.parse().ok()?))
+    })?;
+    let fps = video.split(", ").find_map(|w| w.strip_suffix(" fps")?.trim().parse().ok()).unwrap_or(60.0);
+    Some(Facts { seconds: h * 3600.0 + m * 60.0 + s, size, fps, tracks: input.lines().filter(|l| l.contains("Audio:")).count() })
+}
+
+/// Saves a recording as an MP4 no bigger than `bytes`.
+#[allow(clippy::too_many_arguments)]
+pub fn fit(master: &Path, output: &Path, bytes: u64, facts: Facts, progress: &dyn Fn(f64), cancel: &AtomicBool) -> Result<(), Ended> {
+    let Facts { seconds, size, fps, tracks } = facts;
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let partial = output.with_file_name(format!(".{}.partial.mp4", output.file_stem().unwrap_or_default().to_string_lossy()));
+    let small = || fs::metadata(&partial).is_ok_and(|m| m.len() <= bytes);
+    let notes = session().join("fit");
+    let failure = "The smaller video could not be made.";
+    let done = (|| {
+        // Often it already fits, and then nothing has to be lost. The sound shrinks when saving, the picture doesn't.
+        let sound = (seconds * 192_000.0 * tracks as f64) as u64;
+        if fs::metadata(master)?.len().saturating_sub(sound) <= bytes {
+            for run in formats::export(&text(master), &text(&partial), "mp4", tracks.min(1), "") {
+                follow(&run, seconds, &|_| {}, cancel, failure)?;
+            }
+        }
+        let mut aim = bytes;
+        for _ in 0..4 {
+            if small() {
+                break;
+            }
+            let plan = formats::plan(aim, seconds, size, fps, tracks > 0).ok_or("It's too long to fit in that size. Trim it, or pick a bigger size.")?;
+            log::write(format_args!("Fitting {seconds:.1}s into {bytes} bytes: {plan:?}"));
+            for (n, run) in formats::fit(&text(master), &text(&partial), &plan, &text(&notes)).iter().enumerate() {
+                follow(run, seconds, &|p| progress((n as f64 + p) / 2.0), cancel, failure)?;
+            }
+            let got = fs::metadata(&partial)?.len();
+            aim = (aim as f64 * (bytes as f64 / got as f64).min(1.0) * 0.97) as u64;
+        }
+        if !small() {
+            return Err("It couldn't be made that small. Trim it, or pick a bigger size.".into());
+        }
+        fs::rename(&partial, output)?;
+        Ok(())
+    })();
+    let _ = fs::remove_file(&partial);
+    for end in ["-0.log", "-0.log.mbtree"] {
+        let _ = fs::remove_file(session().join(format!("fit{end}")));
+    }
+    done
+}
+
+/// Cuts and hides parts of a recording, as a new master.
+pub fn edit(master: &Path, output: &Path, (from, length): (f64, f64), hides: &[Hide], facts: Facts, progress: &dyn Fn(f64), cancel: &AtomicBool) -> Result<(), Ended> {
+    let sizes = 256..=4096;
+    let encoder = if sizes.contains(&facts.size.0) && sizes.contains(&facts.size.1) { best_encoder() } else { CPU_ENCODER };
+    let run = |encoder| {
+        let a = formats::edit(&master.to_string_lossy(), &output.to_string_lossy(), from, length, hides, facts.size, facts.fps, encoder, facts.tracks);
+        follow(&a, length, progress, cancel, "The edited video could not be made.")
+    };
+    let mut done = run(encoder);
+    if let Err(Ended::Failed(e)) = &done
+        && encoder != CPU_ENCODER
+    {
+        log::write(format_args!("Editing with {encoder} failed, using the CPU encoder: {e}"));
+        done = run(CPU_ENCODER);
+    }
+    if done.is_err() {
+        let _ = fs::remove_file(output);
+    }
+    done
 }

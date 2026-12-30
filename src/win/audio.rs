@@ -48,13 +48,14 @@ pub struct AudioInput {
 }
 
 impl AudioInput {
-    pub fn open(which: Which, timeline: Arc<Timeline>, clock: Clock) -> Result<Self> {
+    /// The sound goes into every one of `timelines`.
+    pub fn open(which: Which, timelines: Vec<Arc<Timeline>>, clock: Clock) -> Result<Self> {
         let shared = Arc::new(Shared::default());
         let (tell, opened) = mpsc::channel();
         let s = shared.clone();
         let thread = std::thread::spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let mut source = Source::default();
+            let mut places: Vec<_> = timelines.into_iter().map(|t| (t, Source::default())).collect();
             let mut first = Some(tell);
             while !s.stop.load(Ordering::Relaxed) {
                 match Device::open(&which) {
@@ -63,7 +64,7 @@ impl AudioInput {
                             let _ = t.send(Ok(()));
                         }
                         // Ends with a problem when headphones are unplugged; carry on with whatever is default then.
-                        if let Err(e) = d.listen(&s, &timeline, &mut source, &clock) {
+                        if let Err(e) = d.listen(&s, &mut places, &clock) {
                             log::write(format_args!("Sound device: {e}"));
                         }
                     }
@@ -162,7 +163,7 @@ impl Device {
         }
     }
 
-    fn listen(&self, s: &Shared, timeline: &Timeline, source: &mut Source, clock: &Clock) -> Result<()> {
+    fn listen(&self, s: &Shared, places: &mut [(Arc<Timeline>, Source)], clock: &Clock) -> Result<()> {
         let mut resampler = Resampler::new(self.rate);
         let (mut frames, mut out) = (Vec::new(), Vec::new());
         while !s.stop.load(Ordering::Relaxed) {
@@ -179,7 +180,7 @@ impl Device {
             out.clear();
             resampler.push(&frames, &mut out);
             if let Some(t) = now {
-                let peak = timeline.add(source, (t * SAMPLE_RATE as f64) as i64, &out);
+                let peak = places.iter_mut().map(|(line, source)| line.add(source, (t * SAMPLE_RATE as f64) as i64, &out)).fold(0.0, f32::max);
                 let _ = s.peak.try_update(Ordering::Relaxed, Ordering::Relaxed, |p| Some(f32::from_bits(p).max(peak).to_bits()));
             }
         }
