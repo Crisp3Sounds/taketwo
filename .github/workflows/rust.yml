@@ -1,0 +1,38 @@
+# Builds and tries out Taketwo 2 on a real Windows machine. It never publishes anything.
+name: Taketwo 2
+on:
+  push:
+    branches: [rust]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-
+      - run: cargo build --release
+      - name: Record on Windows
+        shell: pwsh
+        run: |
+          Start-Process notepad
+          Start-Sleep 5
+          $p = Start-Process target\release\Taketwo.exe -ArgumentList '--self-test', "$pwd\out" -PassThru
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); Write-Host 'It never finished.' }
+          Get-Content out\report.txt
+          Get-Content "$env:LOCALAPPDATA\Taketwo\log.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: try-out
+          path: |
+            out
+            target/release/Taketwo.exe

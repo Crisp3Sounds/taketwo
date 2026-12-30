@@ -1,0 +1,283 @@
+import { ComboBox, CheckBox, ListView, ProgressIndicator } from "std-widgets.slint";
+import { Theme, Quiet, Plain, Link, Big, Tab, Tile } from "theme.slint";
+
+export struct Screen { label: string, picture: image, on: bool, x: float, y: float, width: float, height: float }
+export struct WindowRow { title: string, app: string, picture: image }
+export struct Chip { name: string, id: string }
+
+component ScreenButton inherits Rectangle {
+    in property <Screen> screen;
+    callback clicked;
+    border-radius: 5px;
+    border-width: 3px;
+    border-color: screen.on ? Theme.signal : area.has-hover ? Theme.quiet : Theme.edge;
+    background: Theme.raised;
+    accessible-role: radio-button;
+    accessible-label: screen.label;
+    accessible-checked: screen.on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 3px; y: 3px;
+        width: parent.width - 6px; height: parent.height - 6px;
+        border-radius: 2px;
+        clip: true;
+        Image { width: 100%; height: 100%; source: root.screen.picture; image-fit: cover; }
+        Rectangle {
+            x: 6px; y: parent.height - self.height - 6px;
+            width: tag.preferred-width + 16px; height: 22px;
+            border-radius: 4px;
+            background: root.screen.on ? #2340E8 : #141A33CC;
+            tag := Text { text: root.screen.label; color: white; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; width: 100%; height: 100%; }
+        }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component MainWindow inherits Window {
+    title: "Taketwo";
+    icon: @image-url("../Assets/icon.png");
+    default-font-family: "Hanken Grotesk";
+    default-font-size: 14px;
+    background: Theme.sheet;
+    width: 500px;
+    /// The tallest the window may be on this screen. Past that, it scrolls.
+    in property <length> limit: 2000px;
+    height: min(limit, done ? finished.preferred-height : setup.preferred-height);
+
+    in-out property <string> mode: "full";
+    in property <[Screen]> screens;
+    in property <[WindowRow]> windows;
+    in-out property <int> window: -1;
+    in property <string> target-text;
+    in property <bool> cursor;
+    in property <bool> sound;
+    in property <bool> microphone;
+    in property <bool> copy;
+    in property <[string]> microphones;
+    in-out property <int> microphone-index;
+    in property <[string]> formats;
+    in-out property <int> format-index;
+    in property <string> format-hint;
+    in-out property <int> quality-index;
+    in property <[string]> rates;
+    in-out property <int> rate-index;
+    in property <string> folder;
+    in property <string> problem;
+    in property <string> keys-hint: "Ctrl+Shift+F9 starts and stops from anywhere.";
+    in property <string> version;
+    in property <bool> starting;
+
+    in property <bool> done;
+    in property <image> still;
+    in property <string> done-title;
+    in property <string> done-text;
+    in property <string> done-note;
+    in property <bool> saving;
+    in property <float> progress;
+    in property <bool> has-file;
+    in property <string> copy-text: "Copy file";
+    in property <[Chip]> chips;
+
+    callback pick-mode(string);
+    callback pick-screen(int);
+    callback pick-window(int);
+    callback toggle(string);
+    callback options-changed();
+    callback record();
+    callback change-folder();
+    callback again();
+    callback cancel();
+    callback play();
+    callback show();
+    callback copy-file();
+    callback export(string);
+
+    Flickable {
+        interactive: self.content-height > self.height;
+        content-width: root.width;
+        content-height: root.done ? finished.preferred-height : setup.preferred-height;
+
+        setup := VerticalLayout {
+            visible: !root.done;
+            width: root.width;
+            height: self.preferred-height;
+            Rectangle {
+                background: Theme.desk;
+                VerticalLayout {
+                    padding: 20px; padding-top: 16px; padding-bottom: 18px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        Tab { text: "Full screen"; on: root.mode == "full"; clicked => { root.pick-mode("full"); } }
+                        Tab { text: "Monitor"; on: root.mode == "monitor"; clicked => { root.pick-mode("monitor"); } }
+                        Tab { text: "Window"; on: root.mode == "window"; clicked => { root.pick-mode("window"); } }
+                    }
+                    Rectangle {
+                        height: 206px;
+                        if root.mode != "window": Rectangle {
+                            for s[i] in root.screens: ScreenButton {
+                                screen: s;
+                                x: s.x * 1px; y: s.y * 1px; width: s.width * 1px; height: s.height * 1px;
+                                clicked => { root.pick-screen(i); }
+                            }
+                        }
+                        if root.mode == "window" && root.windows.length == 0: Quiet {
+                            text: "No windows are open. Open the one you want to record.";
+                            horizontal-alignment: center;
+                        }
+                        if root.mode == "window" && root.windows.length > 0: ListView {
+                            for w[i] in root.windows: Rectangle {
+                                height: 56px;
+                                border-radius: 6px;
+                                background: root.window == i ? Theme.wash : row.has-hover ? Theme.wash.with-alpha(0.45) : transparent;
+                                accessible-role: list-item;
+                                accessible-label: w.title;
+                                accessible-item-selected: root.window == i;
+                                row := TouchArea { clicked => { root.pick-window(i); } double-clicked => { root.pick-window(i); root.record(); } }
+                                HorizontalLayout {
+                                    padding: 6px; padding-left: 8px; padding-right: 8px;
+                                    spacing: 12px;
+                                    Rectangle { width: 76px; border-radius: 4px; clip: true; background: Theme.raised; Image { width: 100%; height: 100%; source: w.picture; image-fit: cover; } }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text { text: w.title; font-weight: 600; color: Theme.ink; overflow: elide; }
+                                        Quiet { text: w.app; overflow: elide; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Quiet { text: root.target-text; horizontal-alignment: center; overflow: elide; }
+                }
+            }
+            VerticalLayout {
+                padding: 20px; padding-top: 16px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Tile { text: "Cursor"; on: root.cursor; icon: "M5,2 L19,14 L12.5,14.6 L16,21.5 L13,23 L9.6,16 L5,20.5 Z"; clicked => { root.toggle("cursor"); } }
+                    Tile { text: "PC sound"; on: root.sound; icon: "M2,8 L7,8 L13,3 L13,21 L7,16 L2,16 Z M16,8 L17.4,6.6 C20.4,9.6 20.4,14.4 17.4,17.4 L16,16 C18.2,13.8 18.2,10.2 16,8 Z"; clicked => { root.toggle("sound"); } }
+                    Tile { text: "Microphone"; on: root.microphone; icon: "M12,2 C14,2 15.5,3.5 15.5,5.5 L15.5,11.5 C15.5,13.5 14,15 12,15 C10,15 8.5,13.5 8.5,11.5 L8.5,5.5 C8.5,3.5 10,2 12,2 Z M5,11 L7,11 C7,14 9.2,16.5 12,16.5 C14.8,16.5 17,14 17,11 L19,11 C19,14.8 16.5,17.8 13,18.4 L13,22 L11,22 L11,18.4 C7.5,17.8 5,14.8 5,11 Z"; clicked => { root.toggle("microphone"); } }
+                }
+                if root.microphone: ComboBox { model: root.microphones; current-index <=> root.microphone-index; selected => { root.options-changed(); } accessible-label: "Microphone"; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Save as"; } ComboBox { min-width: 0px; model: root.formats; current-index <=> root.format-index; selected => { root.options-changed(); } accessible-label: "Save as"; } }
+                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Quality"; } ComboBox { min-width: 0px; model: ["Small file", "Balanced", "High"]; current-index <=> root.quality-index; selected => { root.options-changed(); } accessible-label: "Quality"; } }
+                    VerticalLayout { spacing: 4px; horizontal-stretch: 1; Quiet { text: "Frame rate"; } ComboBox { min-width: 0px; model: root.rates; current-index <=> root.rate-index; selected => { root.options-changed(); } accessible-label: "Frame rate"; } }
+                }
+                Quiet { text: root.format-hint; wrap: word-wrap; }
+                CheckBox { text: "Copy the file when finished, ready to paste"; checked: root.copy; toggled => { root.toggle("copy"); } }
+                Big { text: root.starting ? "Starting…" : "Start recording"; enabled: !root.starting; clicked => { root.record(); } }
+                if root.problem != "": Text { text: root.problem; color: Theme.trouble; font-weight: 600; wrap: word-wrap; }
+                Quiet { text: root.keys-hint; horizontal-alignment: center; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Quiet { text: root.folder; overflow: elide; horizontal-stretch: 1; }
+                    Link { text: "Change folder"; clicked => { root.change-folder(); } }
+                }
+                VerticalLayout {
+                    spacing: 12px;
+                    Rectangle { height: 1px; background: Theme.edge; }
+                    Quiet { text: root.version; wrap: word-wrap; }
+                }
+            }
+        }
+
+        finished := VerticalLayout {
+            visible: root.done;
+            width: root.width;
+            height: self.preferred-height;
+            Rectangle {
+                height: 250px;
+                background: Theme.desk;
+                Image {
+                    source: root.still;
+                    image-fit: contain;
+                    width: min(460px, 210px * root.still.width / max(1, root.still.height));
+                    height: self.width * root.still.height / max(1, root.still.width);
+                }
+            }
+            VerticalLayout {
+                padding: 20px; padding-top: 16px;
+                spacing: 14px;
+                VerticalLayout {
+                    spacing: 3px;
+                    Text { text: root.done-title; font-size: 22px; font-weight: 700; color: Theme.ink; }
+                    Quiet { text: root.done-text; wrap: word-wrap; }
+                    if root.done-note != "": Text { text: root.done-note; font-size: 13px; font-weight: 600; wrap: word-wrap; color: Theme.ink; }
+                }
+                if root.saving: HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout { alignment: center; horizontal-stretch: 1; ProgressIndicator { height: 8px; progress: root.progress; } }
+                    Link { text: "Cancel"; clicked => { root.cancel(); } }
+                }
+                if !root.saving && root.has-file: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Plain { text: "Play"; clicked => { root.play(); } }
+                    Plain { text: "Show in folder"; clicked => { root.show(); } }
+                    Plain { text: root.copy-text; clicked => { root.copy-file(); } }
+                }
+                VerticalLayout {
+                    spacing: 8px;
+                    Quiet { text: "Save a copy in another format"; }
+                    // Five to a row. The last row may be shorter.
+                    for r in ceil(root.chips.length / 5): HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for c in min(5, root.chips.length - r * 5): Plain {
+                            text: root.chips[r * 5 + c].name;
+                            size: 13px;
+                            pad: 11px;
+                            enabled: !root.saving;
+                            clicked => { root.export(root.chips[r * 5 + c].id); }
+                        }
+                    }
+                }
+                Big { text: "New recording"; enabled: !root.saving; clicked => { root.again(); } }
+            }
+        }
+    }
+}
+
+export component RecordingBar inherits Window {
+    title: "Taketwo, recording";
+    icon: @image-url("../Assets/icon.png");
+    default-font-family: "Hanken Grotesk";
+    default-font-size: 14px;
+    no-frame: true;
+    always-on-top: true;
+    width: 370px;
+    height: 62px;
+    background: Theme.sheet;
+    in property <string> clock: "0:00";
+    in property <bool> paused;
+    in property <bool> stopping;
+    in property <bool> has-sound;
+    in property <float> level;
+    callback pause();
+    callback stop();
+    callback drag();
+    Rectangle { border-width: 1px; border-color: Theme.edge; }
+    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.drag(); } } }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 14px;
+        VerticalLayout { alignment: center; Rectangle { width: 14px; height: 14px; border-radius: 7px; background: Theme.rec; opacity: root.paused ? 0.3 : 1; } }
+        Rectangle { width: 10px; }
+        Text { text: root.clock; min-width: 76px; font-size: 22px; font-weight: 600; color: Theme.ink; vertical-alignment: center; }
+        Rectangle {
+            width: 56px;
+            if root.has-sound: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                clip: true;
+                background: Theme.edge;
+                Rectangle { x: 0; width: parent.width * root.level; border-radius: 3px; background: Theme.signal; }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Plain { min-width: 82px; text: root.paused ? "Resume" : "Pause"; enabled: !root.stopping; clicked => { root.pause(); } } }
+        Rectangle { width: 8px; }
+        VerticalLayout { alignment: center; Big { height: 35px; size: 14px; text: "Stop"; enabled: !root.stopping; clicked => { root.stop(); } } }
+    }
+}

@@ -1,0 +1,120 @@
+//! Turning screen pictures into what video encoders take.
+
+use rayon::prelude::*;
+use std::sync::OnceLock;
+
+/// A picture in memory as Windows hands it over: blue, green, red and one unused byte for each pixel.
+#[derive(Clone, Copy)]
+pub struct Bgra<'a> {
+    pub data: &'a [u8],
+    pub stride: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Bgra<'_> {
+    fn row(&self, y: usize) -> &[[u8; 4]] {
+        self.data[y * self.stride..][..self.width * 4].as_chunks().0
+    }
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4)
+}
+
+fn pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(threads()).build().expect("threads for pictures"))
+}
+
+/// Rows to give each thread, always an even number.
+fn band(rows: usize) -> usize {
+    if rows < 200 { rows.next_multiple_of(2).max(2) } else { rows.div_ceil(threads()).next_multiple_of(2) }
+}
+
+#[inline(always)]
+fn luma(src: &[[u8; 4]], dst: &mut [u8]) {
+    for (d, p) in dst.iter_mut().zip(src) {
+        let p = u32::from_le_bytes(*p);
+        *d = (((p & 0xFF) * 16 + ((p >> 8) & 0xFF) * 157 + ((p >> 16) & 0xFF) * 47 + 16 * 256 + 128) >> 8) as u8;
+    }
+}
+
+#[inline(always)]
+fn chroma(a: &[[u8; 4]], b: &[[u8; 4]], uv: &mut [u8]) {
+    for ((d, p), q) in uv.as_chunks_mut::<2>().0.iter_mut().zip(a.as_chunks::<2>().0).zip(b.as_chunks::<2>().0) {
+        let sum = |c: usize| i32::from(p[0][c]) + i32::from(p[1][c]) + i32::from(q[0][c]) + i32::from(q[1][c]);
+        let (b, g, r) = (sum(0), sum(1), sum(2));
+        d[0] = ((-26 * r - 86 * g + 112 * b + 512 + 131_072) >> 10) as u8;
+        d[1] = ((112 * r - 102 * g - 10 * b + 512 + 131_072) >> 10) as u8;
+    }
+}
+
+#[inline(always)]
+fn two_rows(src: Bgra, y: usize, w: usize, luma_out: &mut [u8], uv: &mut [u8]) {
+    let (top, bottom) = luma_out.split_at_mut(w);
+    let (a, b) = (&src.row(y)[..w], &src.row(y + 1)[..w]);
+    luma(a, top);
+    luma(b, bottom);
+    chroma(a, b, uv);
+}
+
+// The same code compiled for newer processors, where the compiler can do many pixels at a time.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn two_rows_avx2(src: Bgra, y: usize, w: usize, luma_out: &mut [u8], uv: &mut [u8]) {
+    two_rows(src, y, w, luma_out, uv);
+}
+
+/// BGRA to NV12, BT.709 limited range. `w` and `h` must be even and no larger than the picture.
+pub fn bgra_to_nv12(src: Bgra, w: usize, h: usize, dst: &mut [u8]) {
+    assert!(w % 2 == 0 && h % 2 == 0 && w <= src.width && h <= src.height && dst.len() == w * h * 3 / 2);
+    #[cfg(target_arch = "x86_64")]
+    let fast = std::arch::is_x86_feature_detected!("avx2");
+    let (y_plane, uv_plane) = dst.split_at_mut(w * h);
+    let rows = band(h);
+    pool().install(|| {
+        y_plane.par_chunks_mut(rows * w).zip(uv_plane.par_chunks_mut(rows / 2 * w)).enumerate().for_each(|(i, (ys, uvs))| {
+            for (k, (l, uv)) in ys.chunks_exact_mut(w * 2).zip(uvs.chunks_exact_mut(w)).enumerate() {
+                let y = i * rows + k * 2;
+                #[cfg(target_arch = "x86_64")]
+                if fast {
+                    // SAFETY: only reached when this processor has AVX2.
+                    unsafe { two_rows_avx2(src, y, w, l, uv) };
+                    continue;
+                }
+                two_rows(src, y, w, l, uv);
+            }
+        });
+    });
+}
+
+/// Scales a picture to fit inside `w` by `h`, keeping its shape, with black bars. Used when a recorded window is resized.
+pub fn fit_into(src: Bgra, dst: &mut [u8], w: usize, h: usize) {
+    dst.fill(0);
+    if src.width == 0 || src.height == 0 {
+        return;
+    }
+    let (sw, sh) = (src.width, src.height);
+    let k = (w as f64 / sw as f64).min(h as f64 / sh as f64);
+    let ow = ((sw as f64 * k).round() as usize).clamp(1, w);
+    let oh = ((sh as f64 * k).round() as usize).clamp(1, h);
+    let (ox, oy) = ((w - ow) / 2, (h - oh) / 2);
+    let place = |i: usize, from: usize, to: usize| {
+        let f = (((i as f64 + 0.5) * from as f64 / to as f64 - 0.5) * 256.0).clamp(0.0, ((from - 1) * 256) as f64) as usize;
+        (f >> 8, ((f >> 8) + 1).min(from - 1), (f & 255) as u32)
+    };
+    let columns: Vec<_> = (0..ow).map(|x| place(x, sw, ow)).collect();
+    pool().install(|| {
+        dst[oy * w * 4..][..oh * w * 4].par_chunks_mut(w * 4).enumerate().for_each(|(y, line)| {
+            let (y0, y1, wy) = place(y, sh, oh);
+            let (r0, r1) = (src.row(y0), src.row(y1));
+            for (o, &(x0, x1, wx)) in line[ox * 4..].as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+                for c in 0..3 {
+                    let mix = |r: &[[u8; 4]]| u32::from(r[x0][c]) * (256 - wx) + u32::from(r[x1][c]) * wx;
+                    o[c] = ((mix(r0) * (256 - wy) + mix(r1) * wy + 32_768) >> 16) as u8;
+                }
+            }
+        });
+    });
+}

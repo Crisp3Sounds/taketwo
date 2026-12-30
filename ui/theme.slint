@@ -1,0 +1,139 @@
+import { Palette } from "std-widgets.slint";
+import "../Assets/HankenGrotesk-400.ttf";
+import "../Assets/HankenGrotesk-600.ttf";
+import "../Assets/HankenGrotesk-700.ttf";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> desk: dark ? #141930 : #DFE4EE;
+    out property <color> sheet: dark ? #1D2340 : #F7F8FC;
+    out property <color> raised: dark ? #2A3154 : #FFFFFF;
+    out property <color> edge: dark ? #444D78 : #C3CADA;
+    out property <color> ink: dark ? #F1F3FC : #141A33;
+    out property <color> quiet: dark ? #A9B2D3 : #535C78;
+    out property <color> signal: dark ? #7C93FF : #2340E8;
+    out property <color> wash: dark ? #323D78 : #E3E8FF;
+    out property <color> trouble: dark ? #FF8A8F : #B0121D;
+    out property <color> rec: #D91F2B;
+    out property <color> rec-hover: #BF1722;
+}
+
+export component Quiet inherits Text {
+    color: Theme.quiet;
+    font-size: 13px;
+    vertical-alignment: center;
+}
+
+/// Shared by everything that can be pressed: focus ring, keyboard and pointer.
+component Press inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <bool> hover: area.has-hover;
+    in property <length> ring: 8px;
+    callback clicked;
+    forward-focus: keys;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    @children
+    if keys.has-focus: Rectangle {
+        x: -3px; y: -3px;
+        width: parent.width + 6px; height: parent.height + 6px;
+        border-width: 2px;
+        border-color: Theme.signal;
+        border-radius: root.ring + 3px;
+    }
+}
+
+export component Plain inherits Press {
+    in property <string> text;
+    in property <length> pad: 14px;
+    in property <length> size: 14px;
+    label: text;
+    ring: 6px;
+    height: size + 21px;
+    horizontal-stretch: 0;
+    min-width: t.preferred-width + pad * 2;
+    preferred-width: self.min-width;
+    border-radius: 6px;
+    border-width: 1px;
+    background: root.hover ? Theme.wash : Theme.raised;
+    border-color: root.hover ? Theme.signal : Theme.edge;
+    t := Text { text: root.text; font-size: root.size; font-weight: 600; color: Theme.ink; vertical-alignment: center; horizontal-alignment: center; width: 100%; height: 100%; }
+}
+
+export component Link inherits Press {
+    in property <string> text;
+    label: text;
+    ring: 3px;
+    height: 24px;
+    min-width: t.preferred-width + 8px;
+    preferred-width: self.min-width;
+    horizontal-stretch: 0;
+    t := Text { text: root.text; font-size: 13px; font-weight: 600; color: Theme.signal; vertical-alignment: center; horizontal-alignment: center; width: 100%; height: 100%; }
+}
+
+export component Big inherits Press {
+    in property <string> text;
+    in property <length> size: 17px;
+    label: text;
+    ring: self.border-radius;
+    height: 52px;
+    min-width: t.preferred-width + 40px;
+    border-radius: self.height / 2;
+    background: root.hover ? Theme.rec-hover : Theme.rec;
+    t := Text { text: root.text; font-size: root.size; font-weight: 700; color: white; vertical-alignment: center; horizontal-alignment: center; width: 100%; height: 100%; }
+}
+
+export component Tab inherits Press {
+    in property <string> text;
+    in property <bool> on;
+    label: text;
+    ring: 6px;
+    height: 36px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.on ? Theme.raised : transparent;
+    accessible-role: radio-button;
+    accessible-checked: on;
+    Text { text: root.text; font-weight: 600; color: root.on ? Theme.signal : Theme.ink; vertical-alignment: center; horizontal-alignment: center; width: 100%; height: 100%; }
+}
+
+export component Tile inherits Press {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> on;
+    label: text;
+    height: 42px;
+    horizontal-stretch: 1;
+    border-radius: 8px;
+    border-width: 1px;
+    background: root.on ? Theme.wash : Theme.raised;
+    border-color: root.on || root.hover ? Theme.signal : Theme.edge;
+    accessible-role: switch;
+    accessible-checked: on;
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 9px;
+        VerticalLayout {
+            alignment: center;
+            Path { width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24; commands: root.icon; fill: root.on ? Theme.signal : Theme.quiet; }
+        }
+        Text { text: root.text; font-weight: 600; color: root.on ? Theme.ink : Theme.quiet; vertical-alignment: center; }
+    }
+}
