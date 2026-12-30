@@ -29,7 +29,7 @@ use std::{
 use taketwo_core::formats::{FORMATS, Format, format};
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM},
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, RECT, WPARAM},
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
         System::{
             Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
@@ -79,6 +79,7 @@ struct App {
     in_front: Cell<bool>,
     menu: Arc<Mutex<State>>,
     shell: Shell,
+    placed: Cell<bool>,
     replay: RefCell<Option<Recorder>>,
     /// Which run of instant replay is the current one, when it began, and how often it ended early.
     replay_run: Cell<u64>,
@@ -139,6 +140,7 @@ fn open(background: bool) -> Result<(), slint::PlatformError> {
         in_front: Cell::default(),
         menu: menu.clone(),
         shell: Shell::start(menu, |c| ui(move |a| a.command(c))),
+        placed: Cell::default(),
         replay: RefCell::default(),
         replay_run: Cell::default(),
         replay_began: Cell::default(),
@@ -274,6 +276,7 @@ impl App {
         on!(on_make_fit, |a, mb| a.export(&FORMATS[0], mb.parse().unwrap_or(0), false));
         on!(on_edit, |a| a.edit());
         on!(on_save_replay, |a| a.save_replay());
+        on!(on_page_changed, |a| a.keep_on_screen());
         on!(on_listen, |a, i| a.listen(i));
         on!(on_heard, |a, k| a.heard(&k));
         on!(on_options_changed, |a| a.options_changed());
@@ -783,6 +786,7 @@ impl App {
         u.set_chips(list(FORMATS.iter().filter(|f| t.tracks > 0 || !f.audio_only).map(|f| Chip { name: f.name.into(), id: f.id.into() })));
         u.set_still(Image::default());
         u.set_can_edit(t.seconds > 0.2);
+        self.keep_on_screen();
         let master = t.master.clone();
         *self.take.borrow_mut() = Some(t);
         std::thread::spawn(move || {
@@ -1160,6 +1164,35 @@ impl App {
             let room = work_area(h).height() as f32 / self.ui.window().scale_factor();
             self.ui.set_limit((room - 40.0).max(400.0));
         }
+        if !self.placed.replace(true) {
+            self.centre();
+        }
+        self.keep_on_screen();
+    }
+
+    /// Opens in the middle, with room below for the taller pages.
+    fn centre(&self) {
+        let w = self.ui.window();
+        let area = work_area(window_of(w).unwrap_or_default());
+        let k = w.scale_factor();
+        let (wide, tall) = ((500.0 * k) as i32, (800.0 * k) as i32);
+        w.set_position(PhysicalPosition::new(area.left + (area.width() - wide) / 2, area.top + ((area.height() - tall) / 2).max(0)));
+    }
+
+    /// Moves the window up when a taller page would end up behind the taskbar.
+    fn keep_on_screen(&self) {
+        let weak = self.ui.as_weak();
+        Timer::single_shot(Duration::from_millis(80), move || {
+            let Some(u) = weak.upgrade().filter(|u| u.window().is_visible()) else { return };
+            let Some(h) = window_of(u.window()) else { return };
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(h.window(), &mut r) };
+            let area = work_area(h);
+            let over = r.bottom - area.bottom;
+            if over > 0 && r.top > area.top {
+                u.window().set_position(PhysicalPosition::new(r.left, (r.top - over).max(area.top)));
+            }
+        });
     }
 
     /// The X tucks the app away by the clock.

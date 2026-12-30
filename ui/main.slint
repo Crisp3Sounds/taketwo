@@ -117,11 +117,12 @@ export component MainWindow inherits Window {
     callback export(string);
     callback make-fit(string);
     callback edit();
+    callback page-changed();
     callback save-replay();
     callback listen(int);
     callback heard(string);
 
-    changed in-settings => { page.content-y = 0; }
+    changed in-settings => { page.content-y = 0; root.page-changed(); }
     changed done => { page.content-y = 0; }
     page := Flickable {
         interactive: self.content-height > self.height;
