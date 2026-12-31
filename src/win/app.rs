@@ -2242,6 +2242,13 @@ impl App {
             PaletteAction::CycleMicGain,
         ));
         v.push(PaletteItem::new(
+            format!("Microphone cleanup: {}", onoff(self.settings.mic_dsp)),
+            "High-pass filter (80 Hz) and soft noise gate on the microphone",
+            "Settings",
+            "microphone noise gate highpass cleanup dsp filter hiss",
+            PaletteAction::ToggleBool(BoolSetting::MicDsp),
+        ));
+        v.push(PaletteItem::new(
             format!(
                 "PC sound offset: {} ms (cycle)",
                 self.settings.system_offset_ms
