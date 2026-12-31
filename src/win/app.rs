@@ -2487,6 +2487,72 @@ impl App {
                     format!("Error: scene not found: {name}")
                 }
             }
+            "layer" => {
+                let usage = "Error: !scene layer <scene> <index> <opacity V|move X Y|resize W H|hide|show|z N|remove>";
+                if tokens.len() < 4 {
+                    return usage.to_string();
+                }
+                let target = tokens[1].to_string();
+                let Ok(idx) = tokens[2].parse::<usize>() else {
+                    return "Error: layer index must be a number (1-based)".to_string();
+                };
+                let op = tokens[3].to_ascii_lowercase();
+                let Some(scene) = self.scenes.get_mut(&target) else {
+                    return format!("Error: scene not found: {target}");
+                };
+                if idx == 0 || idx > scene.sources.len() {
+                    return format!("Error: index must be between 1 and {}", scene.sources.len());
+                }
+                let i = idx - 1;
+                let num_f = |k: usize| tokens.get(k).and_then(|v| v.parse::<f32>().ok());
+                let result: Option<String> = match op.as_str() {
+                    "opacity" => num_f(4).map(|v| {
+                        scene.sources[i].opacity = v;
+                        format!("Layer {idx} opacity set to {}.", v.clamp(0.0, 1.0))
+                    }),
+                    "move" => match (num_f(4), num_f(5)) {
+                        (Some(x), Some(y)) => {
+                            scene.sources[i].x = x;
+                            scene.sources[i].y = y;
+                            Some(format!("Layer {idx} moved to {x}, {y}."))
+                        }
+                        _ => None,
+                    },
+                    "resize" | "size" => match (num_f(4), num_f(5)) {
+                        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                            scene.sources[i].width = w;
+                            scene.sources[i].height = h;
+                            Some(format!("Layer {idx} resized to {w} × {h}."))
+                        }
+                        _ => None,
+                    },
+                    "hide" | "off" => {
+                        scene.sources[i].visible = false;
+                        Some(format!("Layer {idx} hidden."))
+                    }
+                    "show" | "on" => {
+                        scene.sources[i].visible = true;
+                        Some(format!("Layer {idx} shown."))
+                    }
+                    "z" => tokens.get(4).and_then(|v| v.parse::<i32>().ok()).map(|z| {
+                        scene.sources[i].z = z;
+                        format!("Layer {idx} z-order set to {z}.")
+                    }),
+                    "remove" | "rm" | "delete" => {
+                        scene.sources.remove(i);
+                        Some(format!("Layer {idx} removed."))
+                    }
+                    _ => None,
+                };
+                match result {
+                    Some(msg) => {
+                        let _ = self.scenes.save(&scenes_file());
+                        self.preview_dirty = true;
+                        msg
+                    }
+                    None => usage.to_string(),
+                }
+            }
             "source" => {
                 if tokens.len() < 8 {
                     return "Error: usage: !scene source <scene> <color|text|image|monitor|area> <x> <y> <w> <h> …".to_string();
