@@ -24,6 +24,8 @@ pub struct Settings {
     pub fps: i32,
     /// Seconds to wait before a recording starts (0, 3 or 5).
     pub countdown: u32,
+    /// Show a live thumbnail of the source in the main window while idle.
+    pub live_preview: bool,
     pub folder: String,
     /// Live streaming settings. "twitch", "kick", "rumble" or "custom".
     pub stream_service: String,
@@ -54,6 +56,7 @@ impl Default for Settings {
             quality: 1,
             fps: 60,
             countdown: 0,
+            live_preview: true,
             folder: my_videos_dir()
                 .join("Taketwo")
                 .to_string_lossy()

@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, PixmapPaint, Transform};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
@@ -16,11 +16,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GWLP_USERDATA,
-    GetClientRect, GetMessageW, GetWindowLongPtrW, HTCAPTION, HWND_TOP, MSG, PostQuitMessage,
-    SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN,
-    WM_PAINT, WM_SIZE, WM_TIMER, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    GetClientRect, GetMessageW, GetWindowLongPtrW, HTCAPTION, HWND_TOP, IsIconic, IsWindowVisible,
+    MSG, PostQuitMessage, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_SIZE, WM_TIMER, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
 };
 use windows::core::PCWSTR;
 
@@ -51,8 +52,10 @@ use super::ui::{
 };
 use super::updater::{Update, Updater};
 
-const MAIN_W: f32 = 980.0;
-const MAIN_H: f32 = 648.0;
+const MAIN_W: f32 = 500.0;
+const MAIN_H: f32 = 706.0;
+const PREVIEW_W: f32 = 444.0;
+const PREVIEW_H: f32 = 178.0;
 const TIMER_ID: usize = 1;
 const BAR_W: f32 = 340.0;
 const BAR_H: f32 = 68.0;
@@ -61,16 +64,19 @@ const COUNT_H: f32 = 200.0;
 
 type Rgba = (u8, u8, u8, u8);
 
-const BG: Rgba = (18, 19, 24, 255);
-const CARD: Rgba = (28, 30, 38, 255);
-const BORDER: Rgba = (255, 255, 255, 20);
+const BG: Rgba = (18, 19, 36, 255);
+#[allow(dead_code)]
+const CARD: Rgba = (27, 29, 56, 255);
+#[allow(dead_code)]
+const BORDER: Rgba = (255, 255, 255, 22);
 const TEXT: Rgba = (241, 243, 248, 255);
-const MUTED: Rgba = (150, 155, 170, 255);
-const DIM: Rgba = (108, 112, 128, 255);
-const ACCENT: Rgba = (255, 90, 95, 255);
+const MUTED: Rgba = (158, 164, 190, 255);
+const DIM: Rgba = (112, 118, 145, 255);
+const ACCENT: Rgba = (235, 52, 62, 255);
 const YELLOW: Rgba = (245, 190, 80, 255);
 const GREEN: Rgba = (72, 205, 138, 255);
 const BLUE: Rgba = (96, 155, 255, 255);
+const SELECT: Rgba = (96, 120, 255, 255);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AreaMode {
@@ -84,6 +90,7 @@ pub enum BoolSetting {
     SystemSound,
     Microphone,
     CopyWhenDone,
+    LivePreview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +219,7 @@ impl Hit {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 enum Act {
     PickArea,
     SetSource(Source),
@@ -224,6 +232,7 @@ enum Act {
     PopupMic,
     ToggleBool(BoolSetting),
     PopupFormat,
+    PopupQuality,
     SetQuality(usize),
     PopupFps,
     SetCountdown(u32),
@@ -264,6 +273,9 @@ pub struct App {
     presets: Vec<Preset>,
     palette_hwnd: Option<HWND>,
     pending_start: Option<StartSpec>,
+    preview: Option<Pixmap>,
+    preview_at: Instant,
+    preview_dirty: bool,
 
     countdown: Option<CountdownState>,
     countdown_win: Option<FloatWindow>,
@@ -414,6 +426,9 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         presets: presets::load_presets(&presets_file()),
         palette_hwnd: None,
         pending_start: None,
+        preview: None,
+        preview_at: Instant::now() - Duration::from_secs(60),
+        preview_dirty: true,
         countdown: None,
         countdown_win: None,
         countdown_pos: (0, 0),
@@ -738,6 +753,7 @@ impl App {
             return;
         }
         self.source = source;
+        self.preview_dirty = true;
         self.remember_source();
         self.invalidate();
     }
@@ -2087,6 +2103,13 @@ impl App {
             "copy clipboard paste",
             PaletteAction::ToggleBool(BoolSetting::CopyWhenDone),
         ));
+        v.push(PaletteItem::new(
+            format!("Live preview: {}", onoff(self.settings.live_preview)),
+            "Throttled thumbnail preview in the main window (idle only)",
+            "Settings",
+            "live preview view thumbnail monitor performance",
+            PaletteAction::ToggleBool(BoolSetting::LivePreview),
+        ));
         for f in Format::ALL {
             v.push(PaletteItem::new(
                 format!("Format: {}", f.name),
@@ -2664,6 +2687,12 @@ impl App {
             BoolSetting::CopyWhenDone => {
                 self.settings.copy_when_done = !self.settings.copy_when_done
             }
+            BoolSetting::LivePreview => {
+                self.settings.live_preview = !self.settings.live_preview;
+                if self.settings.live_preview {
+                    self.preview_dirty = true;
+                }
+            }
         }
         if which == BoolSetting::Microphone {
             self.mic_cache = AudioInput::microphones();
@@ -2708,6 +2737,7 @@ impl App {
             let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(self.hwnd);
         }
+        self.preview_dirty = true;
         self.invalidate();
     }
 
@@ -2864,6 +2894,16 @@ impl App {
                     }
                 }
             }
+            Act::PopupQuality => {
+                let entries: Vec<PopupEntry> = ["Small", "Balanced", "High"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| PopupEntry::new(*name).checked(self.settings.quality == i))
+                    .collect();
+                if let Some(i) = ui::popup_at_cursor(self.hwnd, &entries) {
+                    self.handle_event(AppEvent::SetQuality(i));
+                }
+            }
             Act::SetQuality(q) => self.handle_event(AppEvent::SetQuality(q)),
             Act::PopupFps => {
                 let entries: Vec<PopupEntry> = Settings::RATES
@@ -2999,10 +3039,61 @@ impl App {
                 need_main = true;
             }
         }
+        let previewing = self.phase == RecPhase::Idle
+            && self.countdown.is_none()
+            && !self.picker_open
+            && self.palette_hwnd.is_none()
+            && self.settings.live_preview;
+        if previewing
+            && (self.preview_dirty || self.preview_at.elapsed() >= Duration::from_millis(750))
+            && unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
+        {
+            if self.update_preview() {
+                need_main = true;
+            }
+        }
         if need_main && !self.quitting {
             self.invalidate();
         }
         self.maybe_finish_quit();
+    }
+
+    /// Grabs a small thumbnail of the current source for the idle live preview.
+    /// Returns true when a new thumbnail was produced.
+    fn update_preview(&mut self) -> bool {
+        self.preview_at = Instant::now();
+        self.preview_dirty = false;
+        let scale = self.scale;
+        let w = (PREVIEW_W * scale).round().max(16.0) as i32;
+        let h = (PREVIEW_H * scale).round().max(16.0) as i32;
+        let bgra = match &self.source {
+            Source::Area(area) => Targets::thumbnail_rect(*area, w, h),
+            Source::AllScreens => Targets::thumbnail_rect(Targets::union(&self.monitors), w, h),
+            Source::Monitor { handle, .. } => self
+                .monitors
+                .iter()
+                .find(|m| m.handle == *handle)
+                .and_then(|m| Targets::thumbnail_rect(m.bounds, w, h)),
+            Source::Window { handle, .. } => Targets::thumbnail_window(*handle, w, h),
+        };
+        let Some(bgra) = bgra else {
+            return false;
+        };
+        let Some(mut pix) = Pixmap::new(w as u32, h as u32) else {
+            return false;
+        };
+        let data = pix.data_mut();
+        let n = (w as usize * h as usize * 4)
+            .min(data.len())
+            .min(bgra.len());
+        for (src, dst) in bgra[..n].chunks_exact(4).zip(data[..n].chunks_exact_mut(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+        self.preview = Some(pix);
+        true
     }
 
     fn on_paint(&mut self) {
@@ -3042,198 +3133,419 @@ impl App {
         };
         d.ui.clear(BG);
 
-        // ---------- Header
-        d.ui.rect(24.0, 10.0, 36.0, 36.0, 11.0, ACCENT);
-        d.ui.circle(42.0, 28.0, 6.5, (255, 255, 255, 255));
-        d.ui.ring(42.0, 28.0, 10.5, (255, 255, 255, 90), 1.5);
-        d.ui.text("Taketwo", 72.0, 21.0, 22.0, Weight::Bold, TEXT, Align::Left);
-        d.ui.text(
-            "Screen recorder for Windows",
-            72.0,
-            40.0,
-            11.5,
-            Weight::Regular,
-            MUTED,
-            Align::Left,
-        );
-
         let exporting_pct = self
             .export
             .as_ref()
             .map(|j| j.progress.load(Ordering::Relaxed));
-        let (status, dot) = match self.phase {
-            RecPhase::Starting => ("Starting…".to_string(), ACCENT),
-            RecPhase::Recording => {
-                let t = self
-                    .rec
-                    .as_ref()
-                    .map(|r| r.elapsed().as_secs())
-                    .unwrap_or(0);
-                if self.rec_live {
-                    if self.paused {
-                        (format!("LIVE paused  {}", fmt_time(t)), YELLOW)
-                    } else {
-                        (format!("LIVE  {}", fmt_time(t)), ACCENT)
-                    }
-                } else if self.paused {
-                    (format!("Paused  {}", fmt_time(t)), YELLOW)
+        let source_locked = self.is_busy();
+        let settings_locked = self.phase != RecPhase::Idle;
+
+        // ---------- Source tabs (Full screen / Monitor / Window / Area)
+        let tab_y = 22.0;
+        let tab_w = 107.0;
+        let tabs: [(&str, Act, bool); 4] = [
+            (
+                "Full screen",
+                Act::SetSource(Source::AllScreens),
+                matches!(self.source, Source::AllScreens),
+            ),
+            (
+                "Monitor",
+                if self.monitors.len() == 1 {
+                    Act::SetSource(Source::Monitor {
+                        handle: self.monitors[0].handle,
+                        number: self.monitors[0].number,
+                    })
                 } else {
-                    (format!("Recording  {}", fmt_time(t)), ACCENT)
+                    Act::PopupMonitors
+                },
+                matches!(self.source, Source::Monitor { .. }),
+            ),
+            (
+                "Window",
+                Act::PopupWindows,
+                matches!(self.source, Source::Window { .. }),
+            ),
+            (
+                "Area",
+                Act::PickArea,
+                matches!(self.source, Source::Area(_)),
+            ),
+        ];
+        for (i, (label, act, active)) in tabs.iter().enumerate() {
+            let x = 24.0 + i as f32 * (tab_w + 8.0);
+            let (fill, text) = if *active {
+                (SELECT, (255, 255, 255, 255))
+            } else if source_locked {
+                ((255, 255, 255, 6), DIM)
+            } else {
+                ((255, 255, 255, 12), (226, 230, 245, 255))
+            };
+            d.ui.rect(x, tab_y, tab_w, 34.0, 10.0, fill);
+            if !*active {
+                d.ui.frame(x, tab_y, tab_w, 34.0, 10.0, (255, 255, 255, 18), 1.0);
+            }
+            d.ui.text(
+                label,
+                x + tab_w / 2.0,
+                tab_y + 17.0,
+                12.5,
+                Weight::Bold,
+                text,
+                Align::Center,
+            );
+            d.add_hit(x, tab_y, tab_w, 34.0, act.clone(), !source_locked);
+        }
+
+        // ---------- Live preview
+        let (px, py, pw_l, ph_l) = (24.0, 68.0, 452.0, 190.0);
+        d.ui.rect(px, py, pw_l, ph_l, 10.0, (11, 12, 26, 255));
+        d.ui.frame(px, py, pw_l, ph_l, 10.0, (86, 104, 230, 190), 1.5);
+        let inner_x = px + 4.0;
+        let inner_y = py + 4.0;
+        let show_preview = self.settings.live_preview && self.preview.is_some();
+        if show_preview {
+            if let Some(preview) = &self.preview {
+                let ix = (inner_x * scale).round() as i32;
+                let iy = (inner_y * scale).round() as i32;
+                d.ui.pix.draw_pixmap(
+                    ix,
+                    iy,
+                    preview.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        } else {
+            let (line1, line2) = if !self.settings.live_preview {
+                (
+                    "Live preview is off",
+                    "Turn it on with the pill above or Ctrl+Space > Live preview",
+                )
+            } else {
+                (
+                    "Capturing preview…",
+                    "It refreshes about once a second while idle",
+                )
+            };
+            d.ui.text(
+                line1,
+                250.0,
+                148.0,
+                13.0,
+                Weight::SemiBold,
+                MUTED,
+                Align::Center,
+            );
+            d.ui.text(
+                line2,
+                250.0,
+                170.0,
+                10.5,
+                Weight::Regular,
+                DIM,
+                Align::Center,
+            );
+        }
+
+        // Source badge inside the preview (bottom-left)
+        let badge = match &self.source {
+            Source::Area(a) => format!("{} × {}", a.width() & !1, a.height() & !1),
+            Source::AllScreens => {
+                if self.monitors.len() > 1 {
+                    "All screens".to_string()
+                } else {
+                    "Monitor 1".to_string()
                 }
             }
-            RecPhase::Stopping => ("Finishing…".to_string(), YELLOW),
-            RecPhase::Idle => {
-                if self.countdown.is_some() {
-                    ("Starting soon".to_string(), ACCENT)
-                } else if let Some(p) = exporting_pct {
-                    (format!("Exporting {}%", p / 10), BLUE)
+            Source::Monitor { number, .. } => format!("Monitor {number}"),
+            Source::Window { title, app, .. } => {
+                if app.trim().is_empty() {
+                    clean_label(title, 22)
                 } else {
-                    ("Ready".to_string(), GREEN)
+                    clean_label(app, 22)
                 }
             }
         };
-        let stw = d.ui.text_width(&status, 11.5, Weight::SemiBold);
-        let pill_w = stw + 44.0;
-        let pill_x = 956.0 - pill_w;
-        d.ui.rect(pill_x, 14.0, pill_w, 30.0, 15.0, (30, 32, 42, 255));
-        d.ui.frame(pill_x, 14.0, pill_w, 30.0, 15.0, BORDER, 1.0);
-        d.ui.circle(pill_x + 15.0, 29.0, 4.5, dot);
+        let badge_w = d.ui.text_width(&badge, 10.5, Weight::Bold) + 18.0;
+        let badge_x = inner_x + 10.0;
+        let badge_y = inner_y + ph_l - 8.0 - 24.0 - 10.0;
+        d.ui.rect(badge_x, badge_y, badge_w, 24.0, 6.0, SELECT);
         d.ui.text(
-            &status,
-            pill_x + 26.0,
-            29.0,
-            11.5,
-            Weight::SemiBold,
-            TEXT,
-            Align::Left,
+            &badge,
+            badge_x + badge_w / 2.0,
+            badge_y + 12.0,
+            10.5,
+            Weight::Bold,
+            (255, 255, 255, 255),
+            Align::Center,
         );
 
-        // ---------- Source card
-        let (sx, sy, sw, sh) = (24.0, 60.0, 468.0, 148.0);
-        d.card(sx, sy, sw, sh);
-        d.label(sx + 22.0, sy + 22.0, "CAPTURE SOURCE");
-        let (title, detail) = self.source_summary();
-        let title_fit = d.ui.fit(&title, 19.0, Weight::Bold, sw - 44.0);
+        // Live preview toggle pill (top-right of the preview)
+        let pill_label = if self.settings.live_preview {
+            "Live preview: On"
+        } else {
+            "Live preview: Off"
+        };
+        let pill_w = d.ui.text_width(pill_label, 10.0, Weight::SemiBold) + 20.0;
+        let pill_x = inner_x + PREVIEW_W - 10.0 - pill_w;
+        let pill_y = inner_y + 10.0;
+        d.ui.rect(pill_x, pill_y, pill_w, 24.0, 12.0, (12, 14, 28, 220));
+        d.ui.frame(pill_x, pill_y, pill_w, 24.0, 12.0, (255, 255, 255, 40), 1.0);
         d.ui.text(
-            &title_fit,
-            sx + 22.0,
-            sy + 52.0,
-            19.0,
-            Weight::Bold,
-            TEXT,
+            pill_label,
+            pill_x + pill_w / 2.0,
+            pill_y + 12.0,
+            10.0,
+            Weight::SemiBold,
+            (226, 230, 245, 255),
+            Align::Center,
+        );
+        d.add_hit(
+            pill_x,
+            pill_y,
+            pill_w,
+            24.0,
+            Act::ToggleBool(BoolSetting::LivePreview),
+            true,
+        );
+
+        // Caption under the preview
+        let caption = match &self.source {
+            Source::Area(a) => format!("Selected area, {} × {}", a.width() & !1, a.height() & !1),
+            Source::AllScreens => {
+                let r = Targets::union(&self.monitors);
+                format!("Everything on screen, {} × {}", r.width(), r.height())
+            }
+            Source::Monitor { handle, .. } => {
+                match self.monitors.iter().find(|m| m.handle == *handle) {
+                    Some(m) => format!(
+                        "Monitor {}, {} × {}",
+                        m.number,
+                        m.bounds.width(),
+                        m.bounds.height()
+                    ),
+                    None => "Monitor is not connected".to_string(),
+                }
+            }
+            Source::Window { handle, title, .. } => {
+                let fr = Targets::frame(*handle);
+                format!(
+                    "{}, {} × {}",
+                    clean_label(title, 34),
+                    fr.width(),
+                    fr.height()
+                )
+            }
+        };
+        let caption_fit = d.ui.fit(&caption, 11.5, Weight::Regular, 452.0);
+        d.ui.text(
+            &caption_fit,
+            250.0,
+            274.0,
+            11.5,
+            Weight::Regular,
+            (197, 203, 226, 255),
+            Align::Center,
+        );
+
+        // ---------- Cursor / PC sound / Microphone
+        let t_y = 292.0;
+        let toggle_w = 144.0;
+        let toggles: [(&str, bool, Act, bool); 3] = [
+            (
+                "Cursor",
+                self.settings.cursor,
+                Act::ToggleBool(BoolSetting::Cursor),
+                !settings_locked,
+            ),
+            (
+                "PC sound",
+                self.settings.system_sound,
+                Act::ToggleBool(BoolSetting::SystemSound),
+                !settings_locked,
+            ),
+            (
+                "Microphone",
+                self.settings.microphone,
+                Act::ToggleBool(BoolSetting::Microphone),
+                !settings_locked,
+            ),
+        ];
+        for (i, (label, on, act, enabled)) in toggles.into_iter().enumerate() {
+            let x = 24.0 + i as f32 * (toggle_w + 10.0);
+            let (fill, border, text) = if !enabled {
+                ((255, 255, 255, 6), (255, 255, 255, 10), DIM)
+            } else if on {
+                (
+                    (96, 120, 255, 48),
+                    (130, 150, 255, 200),
+                    (255, 255, 255, 255),
+                )
+            } else {
+                (
+                    (255, 255, 255, 14),
+                    (255, 255, 255, 40),
+                    (226, 230, 245, 255),
+                )
+            };
+            d.ui.rect(x, t_y, toggle_w, 40.0, 10.0, fill);
+            d.ui.frame(x, t_y, toggle_w, 40.0, 10.0, border, 1.0);
+            d.ui.circle(
+                x + 22.0,
+                t_y + 20.0,
+                4.0,
+                if on && enabled {
+                    (130, 150, 255, 255)
+                } else {
+                    DIM
+                },
+            );
+            d.ui.text(
+                label,
+                x + 36.0,
+                t_y + 20.0,
+                12.5,
+                Weight::SemiBold,
+                text,
+                Align::Left,
+            );
+            d.add_hit(x, t_y, toggle_w, 40.0, act, enabled);
+        }
+
+        // ---------- Save as / Quality / Frame rate
+        let label_y = 360.0;
+        let field_y = 374.0;
+        d.ui.text(
+            "Save as",
+            24.0,
+            label_y,
+            11.0,
+            Weight::SemiBold,
+            MUTED,
             Align::Left,
         );
-        let detail_fit = d.ui.fit(&detail, 11.5, Weight::Regular, sw - 44.0);
         d.ui.text(
-            &detail_fit,
-            sx + 22.0,
-            sy + 75.0,
-            11.5,
+            "Quality",
+            180.0,
+            label_y,
+            11.0,
+            Weight::SemiBold,
+            MUTED,
+            Align::Left,
+        );
+        d.ui.text(
+            "Frame rate",
+            336.0,
+            label_y,
+            11.0,
+            Weight::SemiBold,
+            MUTED,
+            Align::Left,
+        );
+        let fmt = Format::get(&self.settings.format);
+        let fmt_label = d.ui.fit(&fmt.name, 12.5, Weight::SemiBold, 104.0);
+        d.menu_button(
+            24.0,
+            field_y,
+            144.0,
+            36.0,
+            &fmt_label,
+            BtnStyle::Secondary,
+            Act::PopupFormat,
+            !settings_locked,
+        );
+        let quality_name = ["Small", "Balanced", "High"][self.settings.quality.min(2)];
+        d.menu_button(
+            180.0,
+            field_y,
+            144.0,
+            36.0,
+            quality_name,
+            BtnStyle::Secondary,
+            Act::PopupQuality,
+            !settings_locked,
+        );
+        let fps_label = format!("{} fps", self.settings.fps);
+        d.menu_button(
+            336.0,
+            field_y,
+            140.0,
+            36.0,
+            &fps_label,
+            BtnStyle::Secondary,
+            Act::PopupFps,
+            !settings_locked,
+        );
+
+        d.ui.text(
+            fmt.hint,
+            24.0,
+            428.0,
+            11.0,
             Weight::Regular,
             MUTED,
             Align::Left,
         );
-        let source_locked = self.is_busy();
-        let area_active = matches!(self.source, Source::Area(_));
-        let all_active = matches!(self.source, Source::AllScreens);
-        let mon_active = matches!(self.source, Source::Monitor { .. });
-        let win_active = matches!(self.source, Source::Window { .. });
-        let by = sy + sh - 50.0;
-        d.button(
-            sx + 22.0,
-            by,
-            78.0,
-            36.0,
-            "Area",
-            if area_active {
-                BtnStyle::Active
-            } else {
-                BtnStyle::Secondary
-            },
-            Act::PickArea,
-            !source_locked,
-        );
-        d.button(
-            sx + 108.0,
-            by,
-            102.0,
-            36.0,
-            "All screens",
-            if all_active {
-                BtnStyle::Active
-            } else {
-                BtnStyle::Secondary
-            },
-            Act::SetSource(Source::AllScreens),
-            !source_locked,
-        );
-        d.menu_button(
-            sx + 218.0,
-            by,
-            100.0,
-            36.0,
-            "Monitors",
-            if mon_active {
-                BtnStyle::Active
-            } else {
-                BtnStyle::Secondary
-            },
-            Act::PopupMonitors,
-            !source_locked,
-        );
-        d.menu_button(
-            sx + 326.0,
-            by,
-            92.0,
-            36.0,
-            "Window",
-            if win_active {
-                BtnStyle::Active
-            } else {
-                BtnStyle::Secondary
-            },
-            Act::PopupWindows,
-            !source_locked,
-        );
 
-        // ---------- Record card
-        let (rx, ry, rw, rh) = (508.0, 60.0, 448.0, 148.0);
-        d.card(rx, ry, rw, rh);
-        d.label(rx + 22.0, ry + 22.0, "RECORD & CAPTURE");
-        if self.phase == RecPhase::Recording {
-            let t = self
-                .rec
-                .as_ref()
-                .map(|r| r.elapsed().as_secs())
-                .unwrap_or(0);
-            let mode = if self.rec_live {
-                if self.paused { "LIVE paused" } else { "LIVE" }
-            } else if self.paused {
-                "Paused"
-            } else {
-                "Recording"
-            };
-            let txt = format!("{}  ·  {}", fmt_time(t), mode);
-            d.ui.text(
-                &txt,
-                rx + rw - 22.0,
-                ry + 22.0,
-                11.0,
-                Weight::SemiBold,
-                if self.paused { YELLOW } else { ACCENT },
-                Align::Right,
+        // ---------- Copy when finished checkbox
+        let cb_y = 454.0;
+        let cb_on = self.settings.copy_when_done;
+        d.ui.rect(
+            24.0,
+            cb_y,
+            20.0,
+            20.0,
+            6.0,
+            if cb_on { SELECT } else { (255, 255, 255, 12) },
+        );
+        d.ui.frame(
+            24.0,
+            cb_y,
+            20.0,
+            20.0,
+            6.0,
+            if cb_on { SELECT } else { (255, 255, 255, 70) },
+            1.2,
+        );
+        if cb_on {
+            d.ui.line(
+                29.0,
+                cb_y + 10.5,
+                33.0,
+                cb_y + 14.5,
+                (255, 255, 255, 255),
+                2.2,
             );
-        } else if let Some(p) = exporting_pct {
-            d.ui.text(
-                &format!("Exporting {}%", p / 10),
-                rx + rw - 22.0,
-                ry + 22.0,
-                11.0,
-                Weight::SemiBold,
-                BLUE,
-                Align::Right,
+            d.ui.line(
+                33.0,
+                cb_y + 14.5,
+                39.5,
+                cb_y + 6.5,
+                (255, 255, 255, 255),
+                2.2,
             );
         }
+        d.ui.text(
+            "Copy the file when finished, ready to paste",
+            54.0,
+            cb_y + 10.0,
+            12.5,
+            Weight::Regular,
+            (226, 230, 245, 255),
+            Align::Left,
+        );
+        d.add_hit(
+            20.0,
+            cb_y - 5.0,
+            456.0,
+            30.0,
+            Act::ToggleBool(BoolSetting::CopyWhenDone),
+            true,
+        );
+
+        // ---------- Big record button
         let (rec_label, rec_enabled) = match self.phase {
             RecPhase::Idle => {
                 if self.countdown.is_some() {
@@ -3261,36 +3573,32 @@ impl App {
             RecPhase::Stopping => ("Saving…".to_string(), false),
         };
         d.btn(
-            rx + 22.0,
-            ry + 40.0,
-            rw - 44.0,
+            24.0,
+            488.0,
+            452.0,
             48.0,
             &rec_label,
             BtnStyle::Primary,
             Act::ToggleRecord,
             rec_enabled,
-            14.5,
+            16.0,
         );
-        d.button(
-            rx + 22.0,
-            ry + 94.0,
-            124.0,
-            38.0,
-            if self.paused { "Resume" } else { "Pause" },
-            BtnStyle::Secondary,
-            Act::TogglePause,
-            self.phase == RecPhase::Recording,
-        );
+
+        // ---------- Go live / Screenshot
         let live_active =
             self.rec_live && matches!(self.phase, RecPhase::Starting | RecPhase::Recording);
         let live_enabled =
             live_active || (self.phase == RecPhase::Idle && self.countdown.is_none());
         d.button(
-            rx + 156.0,
-            ry + 94.0,
-            124.0,
-            38.0,
-            if live_active { "End live" } else { "Go live" },
+            24.0,
+            546.0,
+            222.0,
+            34.0,
+            if live_active {
+                "End live stream"
+            } else {
+                "Go live"
+            },
             if live_active {
                 BtnStyle::Active
             } else {
@@ -3300,370 +3608,172 @@ impl App {
             live_enabled,
         );
         d.button(
-            rx + 290.0,
-            ry + 94.0,
-            136.0,
-            38.0,
+            254.0,
+            546.0,
+            222.0,
+            34.0,
             "Screenshot",
             BtnStyle::Secondary,
             Act::ScreenshotCurrent,
             self.phase != RecPhase::Stopping && self.countdown.is_none(),
         );
 
-        // ---------- Options card
-        let (ox, oy, ow, oh) = (24.0, 222.0, 932.0, 226.0);
-        d.card(ox, oy, ow, oh);
-        d.label(ox + 22.0, oy + 24.0, "RECORDING OPTIONS");
-        let settings_locked = self.phase != RecPhase::Idle;
-
-        // Row 1: sound and cursor toggles
-        let r1 = oy + 38.0;
-        d.toggle(
-            ox + 22.0,
-            r1,
-            94.0,
-            36.0,
-            "Cursor",
-            self.settings.cursor,
-            Act::ToggleBool(BoolSetting::Cursor),
-            !settings_locked,
-        );
-        d.toggle(
-            ox + 122.0,
-            r1,
-            108.0,
-            36.0,
-            "PC sound",
-            self.settings.system_sound,
-            Act::ToggleBool(BoolSetting::SystemSound),
-            !settings_locked,
-        );
-        d.toggle(
-            ox + 236.0,
-            r1,
-            122.0,
-            36.0,
-            "Microphone",
-            self.settings.microphone,
-            Act::ToggleBool(BoolSetting::Microphone),
-            !settings_locked,
-        );
-        let mic_name = match &self.settings.microphone_id {
-            None => "Default microphone".to_string(),
-            Some(id) => self
-                .mic_cache
-                .iter()
-                .find(|(i, _)| i == id)
-                .map(|(_, n)| n.clone())
-                .unwrap_or_else(|| "Selected microphone".to_string()),
+        // ---------- Hints / notice / export progress
+        let installing = self.installing.as_ref().map(|p| p.load(Ordering::Relaxed));
+        let mut line1: Option<(String, Rgba)> = None;
+        if let Some(n) = &self.notice {
+            line1 = Some((
+                n.text.clone(),
+                if n.error {
+                    (255, 165, 170, 255)
+                } else {
+                    (226, 230, 245, 255)
+                },
+            ));
+        } else if let Some(p) = exporting_pct {
+            line1 = Some((format!("Exporting {}%…", p / 10), BLUE));
+        } else if let Some(p) = installing {
+            line1 = Some((format!("Updating… {}%", p / 10), BLUE));
+        } else if self.phase == RecPhase::Recording {
+            let t = self
+                .rec
+                .as_ref()
+                .map(|r| r.elapsed().as_secs())
+                .unwrap_or(0);
+            let text = match self.rec_limit {
+                Some(limit) => format!(
+                    "{} · {} / {}",
+                    if self.rec_live { "LIVE" } else { "Recording" },
+                    fmt_time(t),
+                    fmt_time(limit as u64)
+                ),
+                None => format!(
+                    "{} · {} · click Stop or press Ctrl+Shift+F9 to finish",
+                    if self.rec_live { "LIVE" } else { "Recording" },
+                    fmt_time(t)
+                ),
+            };
+            line1 = Some((text, if self.paused { YELLOW } else { ACCENT }));
+        }
+        let l1 = match line1 {
+            Some((text, color)) => {
+                let fit = d.ui.fit(&text, 11.5, Weight::SemiBold, 452.0);
+                d.ui.text(
+                    &fit,
+                    250.0,
+                    600.0,
+                    11.5,
+                    Weight::SemiBold,
+                    color,
+                    Align::Center,
+                );
+            }
+            None => {
+                d.ui.text(
+                    "Ctrl+Shift+F9 starts and stops from anywhere.",
+                    250.0,
+                    600.0,
+                    11.5,
+                    Weight::Regular,
+                    (170, 177, 205, 255),
+                    Align::Center,
+                );
+            }
         };
-        let mic_label = {
-            let raw = format!("Mic: {}", clean_label(&mic_name, 30));
-            d.ui.fit(&raw, 12.5, Weight::SemiBold, 242.0)
-        };
-        d.menu_button(
-            ox + 366.0,
-            r1,
-            270.0,
-            36.0,
-            &mic_label,
-            BtnStyle::Secondary,
-            Act::PopupMic,
-            !settings_locked,
-        );
+        let _ = l1;
+        let line2 =
+            "Ctrl+Shift+F8 picks an area · Ctrl+Shift+F7 screenshots an area · Ctrl+Space palette";
+        let line2_fit = d.ui.fit(line2, 10.5, Weight::Regular, 452.0);
         d.ui.text(
-            "Changes apply to your next recording.",
-            ox + 652.0,
-            r1 + 18.0,
-            11.0,
+            &line2_fit,
+            250.0,
+            617.0,
+            10.5,
             Weight::Regular,
             DIM,
-            Align::Left,
+            Align::Center,
         );
 
-        // Row 2: output settings
-        let r2_label = oy + 90.0;
-        let r2 = oy + 101.0;
-        d.label(ox + 22.0, r2_label, "FORMAT");
-        let fmt = Format::get(&self.settings.format);
-        let fmt_label = d.ui.fit(&fmt.name, 12.5, Weight::SemiBold, 118.0);
-        d.menu_button(
-            ox + 22.0,
-            r2,
-            148.0,
-            36.0,
-            &fmt_label,
-            BtnStyle::Secondary,
-            Act::PopupFormat,
-            !settings_locked,
+        // ---------- Folder row
+        let folder_y = 646.0;
+        let link_w = d.ui.text_width("Change folder", 12.0, Weight::SemiBold);
+        let link_x = 476.0 - link_w;
+        let folder_fit = d.ui.fit(
+            &self.settings.folder,
+            11.5,
+            Weight::Regular,
+            link_x - 24.0 - 14.0,
         );
-
-        d.label(ox + 182.0, r2_label, "QUALITY");
-        for (i, (label, bw)) in [("Small", 72.0), ("Balanced", 86.0), ("High", 68.0)]
-            .iter()
-            .enumerate()
-        {
-            let bx = match i {
-                0 => ox + 182.0,
-                1 => ox + 182.0 + 72.0 + 6.0,
-                _ => ox + 182.0 + 72.0 + 6.0 + 86.0 + 6.0,
-            };
-            d.toggle(
-                bx,
-                r2,
-                *bw,
-                36.0,
-                label,
-                self.settings.quality == i,
-                Act::SetQuality(i),
-                !settings_locked,
-            );
-        }
-
-        d.label(ox + 436.0, r2_label, "FRAME RATE");
-        let fps_label = format!("{} fps", self.settings.fps);
-        d.menu_button(
-            ox + 436.0,
-            r2,
-            96.0,
-            36.0,
-            &fps_label,
-            BtnStyle::Secondary,
-            Act::PopupFps,
-            !settings_locked,
-        );
-
-        d.label(ox + 548.0, r2_label, "COUNTDOWN");
-        for (i, (label, bw)) in [("Off", 56.0), ("3 s", 48.0), ("5 s", 48.0)]
-            .iter()
-            .enumerate()
-        {
-            let bx = match i {
-                0 => ox + 548.0,
-                1 => ox + 548.0 + 56.0 + 6.0,
-                _ => ox + 548.0 + 56.0 + 6.0 + 48.0 + 6.0,
-            };
-            let secs = Settings::COUNTDOWNS[i];
-            d.toggle(
-                bx,
-                r2,
-                *bw,
-                36.0,
-                label,
-                self.settings.countdown == secs,
-                Act::SetCountdown(secs),
-                !settings_locked,
-            );
-        }
-
-        d.label(ox + 728.0, r2_label, "COPY WHEN DONE");
-        d.toggle(
-            ox + 728.0,
-            r2,
-            158.0,
-            36.0,
-            "Copy when done",
-            self.settings.copy_when_done,
-            Act::ToggleBool(BoolSetting::CopyWhenDone),
-            true,
-        );
-
-        // Row 3: folder
-        let r3 = oy + 180.0;
-        let field_w = 700.0;
-        d.ui.rect(ox + 22.0, r3 - 19.0, field_w, 38.0, 10.0, (36, 38, 50, 255));
-        d.ui.frame(
-            ox + 22.0,
-            r3 - 19.0,
-            field_w,
-            38.0,
-            10.0,
-            (255, 255, 255, 18),
-            1.0,
-        );
-        d.ui.text(
-            "Folder",
-            ox + 36.0,
-            r3,
-            11.0,
-            Weight::SemiBold,
-            MUTED,
-            Align::Left,
-        );
-        let folder_fit =
-            d.ui.fit(&self.settings.folder, 12.0, Weight::Regular, field_w - 78.0);
         d.ui.text(
             &folder_fit,
-            ox + 84.0,
-            r3,
-            12.0,
+            24.0,
+            folder_y,
+            11.5,
             Weight::Regular,
-            TEXT,
+            (170, 177, 205, 255),
             Align::Left,
         );
-        d.button(
-            ox + 732.0,
-            r3 - 19.0,
-            88.0,
-            38.0,
-            "Change…",
-            BtnStyle::Secondary,
+        d.ui.text(
+            "Change folder",
+            link_x,
+            folder_y,
+            12.0,
+            Weight::SemiBold,
+            (125, 150, 255, 255),
+            Align::Left,
+        );
+        d.add_hit(
+            link_x - 6.0,
+            folder_y - 12.0,
+            link_w + 12.0,
+            24.0,
             Act::ChangeFolder,
             true,
         );
-        d.button(
-            ox + 828.0,
-            r3 - 19.0,
-            82.0,
-            38.0,
-            "Open",
-            BtnStyle::Secondary,
-            Act::OpenFolder,
-            true,
-        );
-
-        // ---------- Recent card
-        let (nx, ny, nw, nh) = (24.0, 460.0, 932.0, 138.0);
-        d.card(nx, ny, nw, nh);
-        d.label(nx + 22.0, ny + 22.0, "RECENT RECORDINGS & SCREENSHOTS");
-        if self.recent.is_empty() {
-            d.ui.text(
-                "Nothing yet. Finished recordings and screenshots will show up here.",
-                nx + 24.0,
-                ny + 78.0,
-                13.0,
-                Weight::Regular,
-                MUTED,
-                Align::Left,
-            );
-        } else {
-            for (i, item) in self.recent.iter().take(3).enumerate() {
-                let cy = ny + 56.0 + i as f32 * 30.0;
-                let ext = item
-                    .path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_ascii_uppercase())
-                    .unwrap_or_else(|| "FILE".to_string());
-                let ext: String = ext.chars().take(4).collect();
-                d.ui.rect(nx + 22.0, cy - 13.0, 48.0, 26.0, 7.0, (255, 255, 255, 16));
-                d.ui.text(&ext, nx + 46.0, cy, 9.5, Weight::Bold, MUTED, Align::Center);
-                let name = item
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let meta = file_size_label(&item.path);
-                let name_fit = d.ui.fit(&name, 12.5, Weight::SemiBold, 500.0);
-                d.ui.text(
-                    &name_fit,
-                    nx + 82.0,
-                    cy,
-                    12.5,
-                    Weight::SemiBold,
-                    TEXT,
-                    Align::Left,
-                );
-                if !meta.is_empty() {
-                    d.ui.text(
-                        &meta,
-                        nx + 640.0,
-                        cy,
-                        11.0,
-                        Weight::Regular,
-                        MUTED,
-                        Align::Right,
-                    );
-                }
-                d.button(
-                    nx + 722.0,
-                    cy - 14.0,
-                    64.0,
-                    28.0,
-                    "Folder",
-                    BtnStyle::Secondary,
-                    Act::FolderRecent(i),
-                    true,
-                );
-                d.button(
-                    nx + 792.0,
-                    cy - 14.0,
-                    56.0,
-                    28.0,
-                    "Copy",
-                    BtnStyle::Secondary,
-                    Act::CopyRecent(i),
-                    true,
-                );
-                d.button(
-                    nx + 854.0,
-                    cy - 14.0,
-                    56.0,
-                    28.0,
-                    "Open",
-                    BtnStyle::Secondary,
-                    Act::OpenRecent(i),
-                    true,
-                );
-            }
-        }
 
         // ---------- Footer
-        let footer_cy = 625.0;
-        let update_left = 764.0;
-        if let Some(n) = &self.notice {
-            d.ui.circle(31.0, footer_cy, 4.0, if n.error { ACCENT } else { GREEN });
-            let fit =
-                d.ui.fit(&n.text, 12.0, Weight::SemiBold, update_left - 56.0);
-            let color = if n.error { (255, 165, 170, 255) } else { TEXT };
-            d.ui.text(
-                &fit,
-                43.0,
-                footer_cy,
-                12.0,
-                Weight::SemiBold,
-                color,
-                Align::Left,
-            );
-        } else {
-            let hints = "Ctrl+Shift+F7 screenshot · F8 area · F9 record · F10 pause";
-            let fit = d.ui.fit(hints, 11.0, Weight::Regular, update_left - 40.0);
-            d.ui.text(
-                &fit,
-                28.0,
-                footer_cy,
-                11.0,
-                Weight::Regular,
-                DIM,
-                Align::Left,
-            );
-        }
-
-        let installing = self.installing.as_ref().map(|p| p.load(Ordering::Relaxed));
-        let (upd_label, upd_enabled, upd_style) = if let Some(p) = installing {
-            (format!("Updating… {}%", p / 10), false, BtnStyle::Secondary)
+        d.ui.line(24.0, 666.0, 476.0, 666.0, (255, 255, 255, 22), 1.0);
+        let footer_y = 686.0;
+        d.ui.text(
+            &format!("Taketwo {}", Updater::CURRENT),
+            24.0,
+            footer_y,
+            11.5,
+            Weight::Regular,
+            (170, 177, 205, 255),
+            Align::Left,
+        );
+        let (upd_label, upd_enabled, upd_color) = if let Some(p) = installing {
+            (format!("Updating… {}%", p / 10), false, DIM)
         } else if self.checking_update {
-            ("Checking…".to_string(), false, BtnStyle::Secondary)
+            ("Checking…".to_string(), false, DIM)
         } else if let Some(u) = &self.update {
-            (format!("Install {}", u.version), true, BtnStyle::Active)
+            (
+                format!("Update to {}", u.version),
+                true,
+                (130, 235, 180, 255),
+            )
         } else {
-            ("Check for updates".to_string(), true, BtnStyle::Secondary)
+            ("Check for updates".to_string(), true, (125, 150, 255, 255))
         };
-        d.button(
-            update_left,
-            footer_cy - 14.0,
-            170.0,
-            28.0,
+        let upd_w = d.ui.text_width(&upd_label, 11.5, Weight::SemiBold);
+        d.ui.text(
             &upd_label,
-            upd_style,
+            476.0,
+            footer_y,
+            11.5,
+            Weight::SemiBold,
+            upd_color,
+            Align::Right,
+        );
+        d.add_hit(
+            476.0 - upd_w - 8.0,
+            footer_y - 12.0,
+            upd_w + 16.0,
+            24.0,
             Act::UpdateClick,
             upd_enabled,
         );
-
-        if let Some(p) = exporting_pct {
-            let frac = (p as f32 / 1000.0).clamp(0.0, 1.0);
-            d.ui.rect(0.0, MAIN_H - 4.0, MAIN_W * frac, 4.0, 0.0, BLUE);
-        }
 
         let hits = std::mem::take(&mut d.hits);
         drop(d);
@@ -3683,6 +3793,8 @@ struct Draw<'a> {
     hits: Vec<Hit>,
 }
 
+#[allow(dead_code)]
+#[allow(dead_code)]
 impl<'a> Draw<'a> {
     fn add_hit(&mut self, x: f32, y: f32, w: f32, h: f32, act: Act, enabled: bool) {
         if enabled {
@@ -3734,8 +3846,8 @@ impl<'a> Draw<'a> {
                 (255, 255, 255, 10),
                 (210, 190, 194, 255),
             ),
-            (BtnStyle::Active, true) => ((255, 90, 95, 42), (255, 90, 95, 170), TEXT),
-            (BtnStyle::Active, false) => ((255, 90, 95, 18), (255, 90, 95, 60), DIM),
+            (BtnStyle::Active, true) => ((96, 120, 255, 62), (130, 150, 255, 200), TEXT),
+            (BtnStyle::Active, false) => ((96, 120, 255, 22), (96, 120, 255, 70), DIM),
             (BtnStyle::Secondary, true) => {
                 ((42, 45, 58, 255), (255, 255, 255, 28), (232, 235, 242, 255))
             }
@@ -3780,7 +3892,7 @@ impl<'a> Draw<'a> {
                 TEXT,
                 (255, 170, 175, 255),
             ),
-            (BtnStyle::Active, false) => ((255, 90, 95, 18), (255, 90, 95, 60), DIM, DIM),
+            (BtnStyle::Active, false) => ((96, 120, 255, 22), (96, 120, 255, 70), DIM, DIM),
             (BtnStyle::Secondary, true) => (
                 (42, 45, 58, 255),
                 (255, 255, 255, 28),

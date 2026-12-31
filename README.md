@@ -4,6 +4,8 @@ A simple, free screen recorder for Windows 10 (2004 or later) and Windows 11, 64
 
 ## Features
 
+- Portrait main window matching the original Taketwo layout: Full screen / Monitor / Window / Area tabs, source preview, Cursor / PC sound / Microphone pills, Save as / Quality / Frame rate dropdowns, copy-when-finished checkbox, big red record button, folder and update links
+- Live source preview with a toggle ("Live preview: On/Off") inside the preview and in the command palette; it only refreshes at most every 750 ms while idle and visible, and is skipped while recording, minimized, hidden or when a picker/palette is open
 - Command palette on `Ctrl+Space` with a blurred backdrop: search every setting and action, or use bangs like `!rec 30s 3440x1440 60fps`, `!save !clip = !rec 30s` and `!live`
 - Built-in presets (`presets.json`): save any recording/live recipe as a reusable `!bang`
 - Auto-stop recordings and streams after a chosen duration
