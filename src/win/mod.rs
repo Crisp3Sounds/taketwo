@@ -9,6 +9,7 @@ pub mod native;
 pub mod palette;
 pub mod picker;
 pub mod recorder;
+pub mod scene_render;
 pub mod screenshot;
 pub mod secret;
 pub mod sections;
