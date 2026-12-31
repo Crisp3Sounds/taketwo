@@ -2861,17 +2861,8 @@ impl App {
                         .join("\n")
                 };
             }
-            if let Some(rest) = low.strip_prefix("!scene ") {
-                let name = trimmed[7..].trim().to_string();
-                let _ = rest;
-                if self.scenes.set_active(&name) {
-                    let _ = self.scenes.save(&scenes_file());
-                    return format!(
-                        "Active scene: {}",
-                        self.scenes.active.clone().unwrap_or(name)
-                    );
-                }
-                return format!("Error: scene not found: {name}");
+            if low.starts_with("!scene ") {
+                return self.scene_command(trimmed[7..].trim());
             }
             let preview = match presets::describe_bang(trimmed, &self.presets) {
                 Ok(p) => p,
