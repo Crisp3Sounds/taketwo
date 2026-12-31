@@ -4,5 +4,6 @@ pub mod formats;
 pub mod mkv_writer;
 pub mod pixels;
 pub mod presets;
+pub mod scenes;
 #[cfg(test)]
 mod tests;
