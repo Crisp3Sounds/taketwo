@@ -27,7 +27,7 @@ use windows::core::PCWSTR;
 
 use crate::core::formats::Format;
 use crate::core::presets::{self, BangArgs, BangCommand, Preset};
-use crate::core::scenes::{Scene, SceneStore};
+use crate::core::scenes::{Scene, SceneSource, SceneStore, SourceKind};
 
 use super::audio_input::AudioInput;
 use super::ffmpeg::{ExportError, Ffmpeg};
@@ -2418,6 +2418,179 @@ impl App {
             self.set_notice("Stream resolution: Source", false);
         } else {
             self.set_notice(format!("Stream resolution: {w} × {h}"), false);
+        }
+    }
+
+    /// Handles `!scene …` commands: select, add, remove, or add a source layer.
+    fn scene_command(&mut self, rest: &str) -> String {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let Some(&cmd) = tokens.first() else {
+            return "Error: usage: !scene <name> | add <name> | remove <name> | source …"
+                .to_string();
+        };
+        match cmd.to_ascii_lowercase().as_str() {
+            "add" => {
+                let Some(name) = tokens.get(1) else {
+                    return "Error: usage: !scene add <name> [width height]".to_string();
+                };
+                if self.scenes.get(name).is_some() {
+                    return format!("Error: scene already exists: {name}");
+                }
+                let mut scene = Scene::new(name);
+                if let (Some(w), Some(h)) = (tokens.get(2), tokens.get(3)) {
+                    if let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) {
+                        scene.width = w & !1;
+                        scene.height = h & !1;
+                    } else {
+                        return "Error: width and height must be numbers".to_string();
+                    }
+                }
+                let name = scene.name.clone();
+                self.scenes.upsert(scene);
+                let _ = self.scenes.save(&scenes_file());
+                format!("Added scene {name}.")
+            }
+            "remove" | "rm" => {
+                let Some(name) = tokens.get(1) else {
+                    return "Error: usage: !scene remove <name>".to_string();
+                };
+                if self.scenes.remove(name) {
+                    let _ = self.scenes.save(&scenes_file());
+                    format!("Removed scene {name}.")
+                } else {
+                    format!("Error: scene not found: {name}")
+                }
+            }
+            "source" => {
+                if tokens.len() < 8 {
+                    return "Error: usage: !scene source <scene> <color|text|image|monitor|area> <x> <y> <w> <h> …".to_string();
+                }
+                let target = tokens[1].to_string();
+                let kind_name = tokens[2].to_ascii_lowercase();
+                let num = |i: usize| -> Result<f32, String> {
+                    tokens
+                        .get(i)
+                        .ok_or_else(|| "missing argument".to_string())?
+                        .parse::<f32>()
+                        .map_err(|_| format!("invalid number: {}", tokens[i]))
+                };
+                let (x, y, w, h) = match (num(3), num(4), num(5), num(6)) {
+                    (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
+                    (Err(e), _, _, _)
+                    | (_, Err(e), _, _)
+                    | (_, _, Err(e), _)
+                    | (_, _, _, Err(e)) => {
+                        return format!("Error: {e}");
+                    }
+                };
+                let extra = tokens[7..].join(" ");
+                let kind = match kind_name.as_str() {
+                    "color" | "colour" => {
+                        let hex = tokens[7].trim_start_matches('#');
+                        let parsed = u32::from_str_radix(hex, 16)
+                            .ok()
+                            .filter(|_| hex.len() == 6 || hex.len() == 8);
+                        let Some(v) = parsed else {
+                            return "Error: color must be RRGGBB or RRGGBBAA".to_string();
+                        };
+                        let c = if hex.len() == 6 {
+                            [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]
+                        } else {
+                            [(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8]
+                        };
+                        SourceKind::Color { color: c }
+                    }
+                    "text" => {
+                        let (size, text) = if tokens.len() >= 9 {
+                            match tokens[7].parse::<f32>() {
+                                Ok(s) => (s, tokens[8..].join(" ")),
+                                Err(_) => (48.0, extra.clone()),
+                            }
+                        } else {
+                            return "Error: usage: !scene source <scene> text <x> <y> <w> <h> <size> <text…>".to_string();
+                        };
+                        if text.trim().is_empty() {
+                            return "Error: text cannot be empty".to_string();
+                        }
+                        SourceKind::Text {
+                            text,
+                            size,
+                            weight: 600,
+                            color: [255, 255, 255, 255],
+                            center: true,
+                        }
+                    }
+                    "image" => {
+                        let path = extra.trim().trim_matches('"').to_string();
+                        if path.is_empty() {
+                            return "Error: image needs a file path".to_string();
+                        }
+                        SourceKind::Image { path }
+                    }
+                    "monitor" => {
+                        let number = tokens[7].parse::<usize>().unwrap_or(1);
+                        SourceKind::Monitor { number }
+                    }
+                    "area" => {
+                        if tokens.len() < 11 {
+                            return "Error: usage: !scene source <scene> area <x> <y> <w> <h> <left> <top> <width> <height>".to_string();
+                        }
+                        let p = |i: usize| {
+                            tokens[i]
+                                .parse::<i64>()
+                                .map_err(|_| format!("invalid number: {}", tokens[i]))
+                        };
+                        match (p(7), p(8), p(9), p(10)) {
+                            (Ok(left), Ok(top), Ok(aw), Ok(ah)) if aw > 0 && ah > 0 => {
+                                SourceKind::Area {
+                                    left: left as i32,
+                                    top: top as i32,
+                                    width: aw as u32,
+                                    height: ah as u32,
+                                }
+                            }
+                            (Err(e), _, _, _)
+                            | (_, Err(e), _, _)
+                            | (_, _, Err(e), _)
+                            | (_, _, _, Err(e)) => {
+                                return format!("Error: {e}");
+                            }
+                            _ => {
+                                return "Error: area width and height must be positive".to_string();
+                            }
+                        }
+                    }
+                    other => return format!("Error: unknown source type {other}"),
+                };
+                let Some(scene) = self.scenes.get_mut(&target) else {
+                    return format!("Error: scene not found: {target}");
+                };
+                scene.add_source(SceneSource {
+                    name: format!("{} {}", kind_name, scene.sources.len() + 1),
+                    visible: true,
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                    opacity: 1.0,
+                    z: 0,
+                    kind,
+                });
+                let _ = self.scenes.save(&scenes_file());
+                format!("Added {kind_name} source to {target}.")
+            }
+            _ => {
+                let name = rest.trim().to_string();
+                if self.scenes.set_active(&name) {
+                    let _ = self.scenes.save(&scenes_file());
+                    format!(
+                        "Active scene: {}",
+                        self.scenes.active.clone().unwrap_or(name)
+                    )
+                } else {
+                    format!("Error: scene not found: {name}")
+                }
+            }
         }
     }
 
