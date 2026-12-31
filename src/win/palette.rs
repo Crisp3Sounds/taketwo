@@ -66,6 +66,7 @@ pub enum PaletteAction {
     RunBang(String),
     SetScene(String),
     RecordScene,
+    OcrLastScreenshot,
     Noop,
 }
 

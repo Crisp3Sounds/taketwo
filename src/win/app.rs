@@ -299,6 +299,7 @@ pub struct App {
     export: Option<ExportJob>,
     pending: VecDeque<(Take, Format)>,
     recent: Vec<RecentItem>,
+    last_screenshot: Option<PathBuf>,
     notice: Option<Notice>,
     picker_open: bool,
 
@@ -455,6 +456,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         export: None,
         pending: VecDeque::new(),
         recent: Vec::new(),
+        last_screenshot: None,
         notice: None,
         picker_open: false,
         update: None,
@@ -1067,6 +1069,44 @@ impl App {
         self.preview_dirty = true;
     }
 
+    /// Runs Windows OCR on the most recent screenshot, copies the text and saves a .txt beside it.
+    fn ocr_last_screenshot(&mut self) {
+        let path = self.last_screenshot.clone().or_else(|| {
+            self.recent
+                .iter()
+                .map(|r| r.path.clone())
+                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")))
+        });
+        let Some(path) = path else {
+            self.set_notice("Take a screenshot first, then run OCR on it.", true);
+            return;
+        };
+        match super::ocr::recognize_file(&path) {
+            Ok(text) if text.trim().is_empty() => {
+                self.set_notice("OCR found no text in the last screenshot.", false);
+            }
+            Ok(text) => {
+                let copied = put_text_on_clipboard(self.hwnd, &text);
+                let txt_path = path.with_extension("txt");
+                let _ = fs::write(&txt_path, &text);
+                let chars = text.chars().count();
+                let msg = if copied {
+                    format!(
+                        "OCR: copied {chars} characters to the clipboard (saved {})",
+                        txt_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    )
+                } else {
+                    format!("OCR: {chars} characters saved to {}", txt_path.display())
+                };
+                self.set_notice(msg, false);
+            }
+            Err(e) => self.set_notice(format!("OCR failed: {e}"), true),
+        }
+    }
+
     fn start_scene_record(&mut self) {
         if self.phase != RecPhase::Idle || self.picker_open || self.countdown.is_some() {
             self.set_notice("Finish the current recording first.", true);
@@ -1385,6 +1425,7 @@ impl App {
     fn on_screenshot_done(&mut self, result: Result<Still, String>) {
         match result {
             Ok(still) => {
+                self.last_screenshot = Some(still.path.clone());
                 let copied = put_media_on_clipboard(
                     self.hwnd,
                     &still.path,
@@ -2181,6 +2222,13 @@ impl App {
             PaletteAction::ScreenshotArea,
         ));
         v.push(PaletteItem::new(
+            "OCR: read text from last screenshot",
+            "Recognise text with Windows OCR, copy it to the clipboard and save a .txt",
+            "Capture",
+            "ocr read text recognize last screenshot clipboard",
+            PaletteAction::OcrLastScreenshot,
+        ));
+        v.push(PaletteItem::new(
             "Record an area",
             "Pick an area of the screen to record",
             "Source",
@@ -2531,6 +2579,7 @@ impl App {
                 }
             }
             PaletteAction::RecordScene => self.start_scene_record(),
+            PaletteAction::OcrLastScreenshot => self.ocr_last_screenshot(),
             PaletteAction::Noop => {}
         }
     }
@@ -3115,10 +3164,20 @@ impl App {
         match cmd.as_str() {
             "ocr" => {
                 let path = rest.trim().trim_matches('"');
-                if path.is_empty() {
-                    return "Error: usage: ocr <image path>".to_string();
-                }
-                match super::ocr::recognize_file(std::path::Path::new(path)) {
+                let path = if path.is_empty() {
+                    match self.last_screenshot.clone().or_else(|| {
+                        self.recent
+                            .iter()
+                            .map(|r| r.path.clone())
+                            .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")))
+                    }) {
+                        Some(p) => p.to_string_lossy().into_owned(),
+                        None => return "Error: usage: ocr <image path> (no screenshot taken yet)".to_string(),
+                    }
+                } else {
+                    path.to_string()
+                };
+                match super::ocr::recognize_file(std::path::Path::new(&path)) {
                     Ok(text) if text.trim().is_empty() => "(no text found)".to_string(),
                     Ok(text) => text,
                     Err(e) => format!("Error: {e}"),

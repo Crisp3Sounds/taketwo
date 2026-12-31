@@ -374,6 +374,43 @@ pub fn put_file_on_clipboard(hwnd: HWND, file: &Path) -> bool {
     put_media_on_clipboard(hwnd, file, None)
 }
 
+/// Copies plain Unicode text to the clipboard (CF_UNICODETEXT).
+pub fn put_text_on_clipboard(hwnd: HWND, text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    for tries in 0..=5 {
+        unsafe {
+            if OpenClipboard(hwnd).is_ok() {
+                let _ = EmptyClipboard();
+                let mut ok = false;
+                if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
+                    let ptr = GlobalLock(hmem) as *mut u8;
+                    if !ptr.is_null() {
+                        ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr, bytes);
+                        let _ = GlobalUnlock(hmem);
+                        if SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_ok() {
+                            ok = true;
+                        } else {
+                            let _ = GlobalFree(hmem);
+                        }
+                    } else {
+                        let _ = GlobalFree(hmem);
+                    }
+                }
+                let _ = CloseClipboard();
+                if ok {
+                    return true;
+                }
+            }
+        }
+        if tries < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+    false
+}
+
 /// Puts a file (CF_HDROP) and optionally a BGRA bitmap (CF_DIB) on the clipboard.
 pub fn put_media_on_clipboard(
     hwnd: HWND,
