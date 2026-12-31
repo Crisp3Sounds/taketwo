@@ -227,6 +227,7 @@ enum Act {
     SetSource(Source),
     PopupMonitors,
     PopupWindows,
+    PickScene,
     ToggleRecord,
     TogglePause,
     GoLive,
@@ -274,6 +275,8 @@ pub struct App {
 
     presets: Vec<Preset>,
     scenes: SceneStore,
+    /// When true the main window previews and records the active scene instead of `source`.
+    use_scene: bool,
     palette_hwnd: Option<HWND>,
     pending_start: Option<StartSpec>,
     preview: Option<Pixmap>,
@@ -428,6 +431,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         rec_live: false,
         presets: presets::load_presets(&presets_file()),
         scenes: SceneStore::load(&scenes_file()),
+        use_scene: false,
         palette_hwnd: None,
         pending_start: None,
         preview: None,
@@ -761,6 +765,7 @@ impl App {
             return;
         }
         self.source = source;
+        self.use_scene = false;
         self.preview_dirty = true;
         self.remember_source();
         self.invalidate();
@@ -786,6 +791,10 @@ impl App {
     }
 
     fn begin_record(&mut self) {
+        if self.use_scene && self.scenes.active_scene().is_some() {
+            self.start_scene_record();
+            return;
+        }
         let spec = match self.base_spec() {
             Ok(s) => s,
             Err(e) => {
@@ -2361,6 +2370,8 @@ impl App {
             PaletteAction::RunBang(s) => self.run_bang(&s),
             PaletteAction::SetScene(name) => {
                 if self.scenes.set_active(&name) {
+                    self.use_scene = true;
+                    self.preview_dirty = true;
                     let _ = self.scenes.save(&scenes_file());
                     self.set_notice(format!("Active scene: {name}"), false);
                 } else {
@@ -2582,6 +2593,8 @@ impl App {
             _ => {
                 let name = rest.trim().to_string();
                 if self.scenes.set_active(&name) {
+                    self.use_scene = true;
+                    self.preview_dirty = true;
                     let _ = self.scenes.save(&scenes_file());
                     format!(
                         "Active scene: {}",
@@ -3108,6 +3121,40 @@ impl App {
     fn handle_action(&mut self, act: Act) {
         match act {
             Act::PickArea => self.open_picker(AreaMode::Record),
+            Act::PickScene => {
+                if self.scenes.scenes.len() == 1 {
+                    if let Some(s) = self.scenes.scenes.first() {
+                        let name = s.name.clone();
+                        self.scenes.set_active(&name);
+                        self.use_scene = true;
+                        self.preview_dirty = true;
+                        let _ = self.scenes.save(&scenes_file());
+                        self.invalidate();
+                    }
+                } else if self.scenes.scenes.len() > 1 {
+                    let entries: Vec<PopupEntry> = self
+                        .scenes
+                        .scenes
+                        .iter()
+                        .map(|s| {
+                            PopupEntry::new(s.name.clone())
+                                .checked(self.scenes.active.as_deref() == Some(s.name.as_str()))
+                        })
+                        .collect();
+                    if let Some(i) = ui::popup_at_cursor(self.hwnd, &entries) {
+                        if let Some(scene) = self.scenes.scenes.get(i) {
+                            let name = scene.name.clone();
+                            self.scenes.set_active(&name);
+                            self.use_scene = true;
+                            self.preview_dirty = true;
+                            let _ = self.scenes.save(&scenes_file());
+                            self.set_notice(format!("Active scene: {name}"), false);
+                        }
+                    }
+                } else {
+                    self.set_notice("No scenes found. Add one with !scene add <name>", true);
+                }
+            }
             Act::SetSource(s) => self.set_source(s),
             Act::PopupMonitors => {
                 self.refresh_monitors();
@@ -3358,6 +3405,38 @@ impl App {
         let scale = self.scale;
         let w = (PREVIEW_W * scale).round().max(16.0) as i32;
         let h = (PREVIEW_H * scale).round().max(16.0) as i32;
+        let to_pix = |bgra: &[u8]| -> Option<Pixmap> {
+            let mut pix = Pixmap::new(w as u32, h as u32)?;
+            let data = pix.data_mut();
+            let n = (w as usize * h as usize * 4)
+                .min(data.len())
+                .min(bgra.len());
+            for (src, dst) in bgra[..n].chunks_exact(4).zip(data[..n].chunks_exact_mut(4)) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = 255;
+            }
+            Some(pix)
+        };
+        if self.use_scene {
+            if let Some(mut scene) = self.scenes.active_scene().cloned() {
+                if scene.width == 0 || scene.height == 0 {
+                    let r = Targets::union(&self.monitors);
+                    scene.width = (r.width().max(2) & !1) as u32;
+                    scene.height = (r.height().max(2) & !1) as u32;
+                }
+                if let Some(bgra) =
+                    super::scene_render::render_scene(&scene, w as usize, h as usize)
+                {
+                    if let Some(pix) = to_pix(&bgra) {
+                        self.preview = Some(pix);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
         let bgra = match &self.source {
             Source::Area(area) => Targets::thumbnail_rect(*area, w, h),
             Source::AllScreens => Targets::thumbnail_rect(Targets::union(&self.monitors), w, h),
@@ -3434,12 +3513,11 @@ impl App {
 
         // ---------- Source tabs (Full screen / Monitor / Window / Area)
         let tab_y = 22.0;
-        let tab_w = 107.0;
-        let tabs: [(&str, Act, bool); 4] = [
+        let mut tabs: Vec<(&str, Act, bool)> = vec![
             (
                 "Full screen",
                 Act::SetSource(Source::AllScreens),
-                matches!(self.source, Source::AllScreens),
+                !self.use_scene && matches!(self.source, Source::AllScreens),
             ),
             (
                 "Monitor",
@@ -3451,21 +3529,26 @@ impl App {
                 } else {
                     Act::PopupMonitors
                 },
-                matches!(self.source, Source::Monitor { .. }),
+                !self.use_scene && matches!(self.source, Source::Monitor { .. }),
             ),
             (
                 "Window",
                 Act::PopupWindows,
-                matches!(self.source, Source::Window { .. }),
+                !self.use_scene && matches!(self.source, Source::Window { .. }),
             ),
             (
                 "Area",
                 Act::PickArea,
-                matches!(self.source, Source::Area(_)),
+                !self.use_scene && matches!(self.source, Source::Area(_)),
             ),
         ];
+        if self.scenes.active_scene().is_some() {
+            tabs.push(("Scene", Act::PickScene, self.use_scene));
+        }
+        let tab_gap = if tabs.len() > 4 { 6.0 } else { 8.0 };
+        let tab_w = (452.0 - tab_gap * (tabs.len() - 1) as f32) / tabs.len() as f32;
         for (i, (label, act, active)) in tabs.iter().enumerate() {
-            let x = 24.0 + i as f32 * (tab_w + 8.0);
+            let x = 24.0 + i as f32 * (tab_w + tab_gap);
             let (fill, text) = if *active {
                 (SELECT, (255, 255, 255, 255))
             } else if source_locked {
@@ -3542,21 +3625,28 @@ impl App {
         }
 
         // Source badge inside the preview (bottom-left)
-        let badge = match &self.source {
-            Source::Area(a) => format!("{} × {}", a.width() & !1, a.height() & !1),
-            Source::AllScreens => {
-                if self.monitors.len() > 1 {
-                    "All screens".to_string()
-                } else {
-                    "Monitor 1".to_string()
+        let badge = if self.use_scene {
+            self.scenes
+                .active
+                .clone()
+                .unwrap_or_else(|| "Scene".to_string())
+        } else {
+            match &self.source {
+                Source::Area(a) => format!("{} × {}", a.width() & !1, a.height() & !1),
+                Source::AllScreens => {
+                    if self.monitors.len() > 1 {
+                        "All screens".to_string()
+                    } else {
+                        "Monitor 1".to_string()
+                    }
                 }
-            }
-            Source::Monitor { number, .. } => format!("Monitor {number}"),
-            Source::Window { title, app, .. } => {
-                if app.trim().is_empty() {
-                    clean_label(title, 22)
-                } else {
-                    clean_label(app, 22)
+                Source::Monitor { number, .. } => format!("Monitor {number}"),
+                Source::Window { title, app, .. } => {
+                    if app.trim().is_empty() {
+                        clean_label(title, 22)
+                    } else {
+                        clean_label(app, 22)
+                    }
                 }
             }
         };
@@ -3604,31 +3694,54 @@ impl App {
         );
 
         // Caption under the preview
-        let caption = match &self.source {
-            Source::Area(a) => format!("Selected area, {} × {}", a.width() & !1, a.height() & !1),
-            Source::AllScreens => {
-                let r = Targets::union(&self.monitors);
-                format!("Everything on screen, {} × {}", r.width(), r.height())
-            }
-            Source::Monitor { handle, .. } => {
-                match self.monitors.iter().find(|m| m.handle == *handle) {
-                    Some(m) => format!(
-                        "Monitor {}, {} × {}",
-                        m.number,
-                        m.bounds.width(),
-                        m.bounds.height()
-                    ),
-                    None => "Monitor is not connected".to_string(),
+        let caption = if self.use_scene {
+            match self.scenes.active_scene() {
+                Some(scene) => {
+                    let r = Targets::union(&self.monitors);
+                    let (sw, sh) = if scene.width > 0 && scene.height > 0 {
+                        (scene.width as i32, scene.height as i32)
+                    } else {
+                        (r.width(), r.height())
+                    };
+                    format!(
+                        "Scene: {} — {} × {}, {} layer(s)",
+                        scene.name,
+                        sw,
+                        sh,
+                        scene.sources.len()
+                    )
                 }
+                None => "Scene".to_string(),
             }
-            Source::Window { handle, title, .. } => {
-                let fr = Targets::frame(*handle);
-                format!(
-                    "{}, {} × {}",
-                    clean_label(title, 34),
-                    fr.width(),
-                    fr.height()
-                )
+        } else {
+            match &self.source {
+                Source::Area(a) => {
+                    format!("Selected area, {} × {}", a.width() & !1, a.height() & !1)
+                }
+                Source::AllScreens => {
+                    let r = Targets::union(&self.monitors);
+                    format!("Everything on screen, {} × {}", r.width(), r.height())
+                }
+                Source::Monitor { handle, .. } => {
+                    match self.monitors.iter().find(|m| m.handle == *handle) {
+                        Some(m) => format!(
+                            "Monitor {}, {} × {}",
+                            m.number,
+                            m.bounds.width(),
+                            m.bounds.height()
+                        ),
+                        None => "Monitor is not connected".to_string(),
+                    }
+                }
+                Source::Window { handle, title, .. } => {
+                    let fr = Targets::frame(*handle);
+                    format!(
+                        "{}, {} × {}",
+                        clean_label(title, 34),
+                        fr.width(),
+                        fr.height()
+                    )
+                }
             }
         };
         let caption_fit = d.ui.fit(&caption, 11.5, Weight::Regular, 452.0);
