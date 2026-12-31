@@ -280,6 +280,9 @@ pub struct App {
     palette_hwnd: Option<HWND>,
     pending_start: Option<StartSpec>,
     preview: Option<Pixmap>,
+    preview_raw: Option<Vec<u8>>,
+    preview_old: Option<Vec<u8>>,
+    preview_fade: Option<Instant>,
     preview_at: Instant,
     preview_dirty: bool,
 
@@ -435,6 +438,9 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         palette_hwnd: None,
         pending_start: None,
         preview: None,
+        preview_raw: None,
+        preview_old: None,
+        preview_fade: None,
         preview_at: Instant::now() - Duration::from_secs(60),
         preview_dirty: true,
         countdown: None,
@@ -1025,6 +1031,15 @@ impl App {
             scene: None,
         };
         self.launch_spec(spec);
+    }
+
+    /// Starts a 220 ms cross-fade of the preview from the old scene to the new one.
+    fn begin_scene_fade(&mut self) {
+        if let Some(cur) = &self.preview_raw {
+            self.preview_old = Some(cur.clone());
+            self.preview_fade = Some(Instant::now());
+        }
+        self.preview_dirty = true;
     }
 
     fn start_scene_record(&mut self) {
@@ -2371,7 +2386,7 @@ impl App {
             PaletteAction::SetScene(name) => {
                 if self.scenes.set_active(&name) {
                     self.use_scene = true;
-                    self.preview_dirty = true;
+                    self.begin_scene_fade();
                     let _ = self.scenes.save(&scenes_file());
                     self.set_notice(format!("Active scene: {name}"), false);
                 } else {
@@ -2594,7 +2609,7 @@ impl App {
                 let name = rest.trim().to_string();
                 if self.scenes.set_active(&name) {
                     self.use_scene = true;
-                    self.preview_dirty = true;
+                    self.begin_scene_fade();
                     let _ = self.scenes.save(&scenes_file());
                     format!(
                         "Active scene: {}",
@@ -3383,8 +3398,13 @@ impl App {
             && !self.picker_open
             && self.palette_hwnd.is_none()
             && self.settings.live_preview;
+        if self.preview_fade.is_some() {
+            need_main = true;
+        }
         if previewing
-            && (self.preview_dirty || self.preview_at.elapsed() >= Duration::from_millis(750))
+            && (self.preview_dirty
+                || self.preview_fade.is_some()
+                || self.preview_at.elapsed() >= Duration::from_millis(750))
             && unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
         {
             if self.update_preview() {
@@ -3426,9 +3446,22 @@ impl App {
                     scene.width = (r.width().max(2) & !1) as u32;
                     scene.height = (r.height().max(2) & !1) as u32;
                 }
-                if let Some(bgra) =
+                if let Some(mut bgra) =
                     super::scene_render::render_scene(&scene, w as usize, h as usize)
                 {
+                    let new_raw = bgra.clone();
+                    if let Some(start) = self.preview_fade {
+                        let t = start.elapsed().as_secs_f32() / 0.22;
+                        if t >= 1.0 {
+                            self.preview_fade = None;
+                            self.preview_old = None;
+                        } else if let Some(old) = &self.preview_old {
+                            if old.len() == bgra.len() {
+                                bgra = crate::core::compose::crossfade(old, &bgra, t);
+                            }
+                        }
+                    }
+                    self.preview_raw = Some(new_raw);
                     if let Some(pix) = to_pix(&bgra) {
                         self.preview = Some(pix);
                         return true;
@@ -3450,6 +3483,7 @@ impl App {
         let Some(bgra) = bgra else {
             return false;
         };
+        self.preview_raw = Some(bgra.clone());
         let Some(mut pix) = Pixmap::new(w as u32, h as u32) else {
             return false;
         };

@@ -107,9 +107,37 @@ pub fn draw_layer(
     }
 }
 
+/// Linear cross-fade between two equally sized BGRA frames (`t` 0 = a, 1 = b).
+pub fn crossfade(a: &[u8], b: &[u8], t: f32) -> Vec<u8> {
+    let t = t.clamp(0.0, 1.0);
+    let n = a.len().min(b.len());
+    let mut out = Vec::with_capacity(n);
+    if n % 4 == 0 {
+        for (pa, pb) in a[..n].chunks_exact(4).zip(b[..n].chunks_exact(4)) {
+            for c in 0..3 {
+                out.push((pa[c] as f32 * (1.0 - t) + pb[c] as f32 * t).round() as u8);
+            }
+            out.push(255);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossfade_interpolates_frames() {
+        let a = vec![0u8, 0, 0, 255, 100, 100, 100, 255];
+        let b = vec![200u8, 100, 50, 255, 0, 0, 0, 255];
+        let mid = crossfade(&a, &b, 0.5);
+        assert_eq!(mid.len(), 8);
+        assert_eq!(&mid[0..4], &[100, 50, 25, 255]);
+        assert_eq!(&mid[4..8], &[50, 50, 50, 255]);
+        assert_eq!(crossfade(&a, &b, 0.0), a);
+        assert_eq!(crossfade(&a, &b, 1.0), b);
+    }
 
     #[test]
     fn fit_box_letterboxes_and_pillarboxes() {
