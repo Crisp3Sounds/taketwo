@@ -26,6 +26,9 @@ pub struct Settings {
     pub countdown: u32,
     /// Show a live thumbnail of the source in the main window while idle.
     pub live_preview: bool,
+    /// Scene switch transition: "fade" or "cut".
+    pub scene_transition: String,
+    pub scene_fade_ms: u32,
     pub folder: String,
     /// Live streaming settings. "twitch", "kick", "rumble" or "custom".
     pub stream_service: String,
@@ -57,6 +60,8 @@ impl Default for Settings {
             fps: 60,
             countdown: 0,
             live_preview: true,
+            scene_transition: "fade".to_string(),
+            scene_fade_ms: 220,
             folder: my_videos_dir()
                 .join("Taketwo")
                 .to_string_lossy()
@@ -124,6 +129,10 @@ impl Settings {
         if !["twitch", "kick", "rumble", "custom"].contains(&s.stream_service.as_str()) {
             s.stream_service = "twitch".to_string();
         }
+        if !["cut", "fade"].contains(&s.scene_transition.as_str()) {
+            s.scene_transition = "fade".to_string();
+        }
+        s.scene_fade_ms = s.scene_fade_ms.clamp(50, 2000);
         s.stream_bitrate = s.stream_bitrate.clamp(300, 60_000);
         let valid_dims = (s.stream_width == 0 && s.stream_height == 0)
             || ((320..=7680).contains(&s.stream_width) && (180..=4320).contains(&s.stream_height));

@@ -283,6 +283,7 @@ pub struct App {
     preview_raw: Option<Vec<u8>>,
     preview_old: Option<Vec<u8>>,
     preview_fade: Option<Instant>,
+    preview_fade_ms: u32,
     preview_at: Instant,
     preview_dirty: bool,
 
@@ -441,6 +442,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         preview_raw: None,
         preview_old: None,
         preview_fade: None,
+        preview_fade_ms: 220,
         preview_at: Instant::now() - Duration::from_secs(60),
         preview_dirty: true,
         countdown: None,
@@ -1035,9 +1037,12 @@ impl App {
 
     /// Starts a 220 ms cross-fade of the preview from the old scene to the new one.
     fn begin_scene_fade(&mut self) {
-        if let Some(cur) = &self.preview_raw {
-            self.preview_old = Some(cur.clone());
-            self.preview_fade = Some(Instant::now());
+        if self.settings.scene_transition == "fade" && self.settings.scene_fade_ms > 0 {
+            if let Some(cur) = &self.preview_raw {
+                self.preview_old = Some(cur.clone());
+                self.preview_fade = Some(Instant::now());
+                self.preview_fade_ms = self.settings.scene_fade_ms;
+            }
         }
         self.preview_dirty = true;
     }
@@ -2210,6 +2215,18 @@ impl App {
             "copy clipboard paste",
             PaletteAction::ToggleBool(BoolSetting::CopyWhenDone),
         ));
+        let trans_label = if self.settings.scene_transition == "cut" {
+            "Cut".to_string()
+        } else {
+            format!("Fade {} ms", self.settings.scene_fade_ms)
+        };
+        v.push(PaletteItem::new(
+            format!("Scene transition: {trans_label} (cycle)"),
+            "Used when switching the active scene",
+            "Scenes",
+            "scene transition fade cut crossfade",
+            PaletteAction::CycleSceneTransition,
+        ));
         v.push(PaletteItem::new(
             format!("Live preview: {}", onoff(self.settings.live_preview)),
             "Throttled thumbnail preview in the main window (idle only)",
@@ -2375,6 +2392,27 @@ impl App {
                             "Off"
                         }
                     ),
+                    false,
+                );
+            }
+            PaletteAction::CycleSceneTransition => {
+                const OPTS: [(&str, u32); 4] =
+                    [("fade", 150), ("fade", 220), ("fade", 400), ("cut", 0)];
+                let cur = (
+                    self.settings.scene_transition.as_str(),
+                    self.settings.scene_fade_ms,
+                );
+                let idx = OPTS.iter().position(|o| *o == cur).unwrap_or(0);
+                let (t, ms) = OPTS[(idx + 1) % OPTS.len()];
+                self.settings.scene_transition = t.to_string();
+                self.settings.scene_fade_ms = ms.max(50);
+                self.settings.save();
+                self.set_notice(
+                    if t == "cut" {
+                        "Scene transition: Cut".to_string()
+                    } else {
+                        format!("Scene transition: Fade {ms} ms")
+                    },
                     false,
                 );
             }
@@ -3517,7 +3555,8 @@ impl App {
                 {
                     let new_raw = bgra.clone();
                     if let Some(start) = self.preview_fade {
-                        let t = start.elapsed().as_secs_f32() / 0.22;
+                        let t = start.elapsed().as_secs_f32()
+                            / (self.preview_fade_ms as f32 / 1000.0).max(0.01);
                         if t >= 1.0 {
                             self.preview_fade = None;
                             self.preview_old = None;

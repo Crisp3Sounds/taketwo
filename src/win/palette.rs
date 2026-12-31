@@ -54,6 +54,7 @@ pub enum PaletteAction {
     CycleStreamBitrate,
     CycleStreamResolution,
     ToggleStreamLocal,
+    CycleSceneTransition,
     OpenFolder,
     CheckUpdates,
     ShowMain,
