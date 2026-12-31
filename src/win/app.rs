@@ -38,7 +38,7 @@ use super::hotkeys::{
 use super::log::{Log, home_dir};
 use super::native::{
     Rect, format_recording_stem, format_still_stem, open_shell, pick_folder, put_file_on_clipboard,
-    put_media_on_clipboard, show_in_explorer, to_wide,
+    put_media_on_clipboard, put_text_on_clipboard, show_in_explorer, to_wide,
 };
 use super::palette::{self, PaletteAction, PaletteItem};
 use super::picker;
