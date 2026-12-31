@@ -13,6 +13,7 @@ const CAPACITY: usize = (SAMPLE_RATE as usize) * 4;
 pub struct AudioSource {
     next: Mutex<i64>,
     peak: AtomicU32,
+    gain_bits: AtomicU32,
 }
 
 impl Default for AudioSource {
@@ -26,7 +27,17 @@ impl AudioSource {
         Self {
             next: Mutex::new(i64::MIN),
             peak: AtomicU32::new(0.0f32.to_bits()),
+            gain_bits: AtomicU32::new(1.0f32.to_bits()),
         }
+    }
+
+    pub fn set_gain(&self, gain: f32) {
+        self.gain_bits
+            .store(gain.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
     }
 
     pub fn peak(&self) -> f32 {
@@ -89,9 +100,10 @@ impl AudioTimeline {
         let read = inner.read;
         let cap = CAPACITY as i64;
 
+        let gain = source.gain();
         for i in 0..(count as usize) {
-            let l = stereo[i * 2];
-            let r = stereo[i * 2 + 1];
+            let l = stereo[i * 2] * gain;
+            let r = stereo[i * 2 + 1] * gain;
             peak = peak.max(l.abs().max(r.abs()));
             if at < read {
                 at += 1;

@@ -58,6 +58,9 @@ pub struct RecordOptions {
     pub stream: Option<StreamConfig>,
     /// When set, frames come from rendering this scene instead of a single capture target.
     pub scene: Option<Scene>,
+    /// Mixer strip gains (1.0 = 100%).
+    pub system_gain: f32,
+    pub mic_gain: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -989,7 +992,13 @@ fn open_sound(
     };
 
     let sys = if options.system_sound {
-        match AudioInput::new(true, None, Arc::clone(timeline), make_clock()) {
+        match AudioInput::new(
+            true,
+            None,
+            Arc::clone(timeline),
+            make_clock(),
+            options.system_gain,
+        ) {
             Ok(a) => Some(a),
             Err(e) => {
                 Log::write(format!("System sound: {e}"));
@@ -1010,6 +1019,7 @@ fn open_sound(
             options.microphone_id.clone(),
             Arc::clone(timeline),
             make_clock(),
+            options.mic_gain,
         ) {
             Ok(a) => Some(a),
             Err(e) => {

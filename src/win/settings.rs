@@ -42,6 +42,9 @@ pub struct Settings {
     pub stream_key_enc: String,
     /// Keep a local MKV copy while streaming.
     pub stream_copy_local: bool,
+    /// Mixer strip gains for PC sound and microphone (1.0 = 100%, 0..=4).
+    pub system_gain: f32,
+    pub mic_gain: f32,
 }
 
 impl Default for Settings {
@@ -73,6 +76,8 @@ impl Default for Settings {
             stream_height: 0,
             stream_key_enc: String::new(),
             stream_copy_local: true,
+            system_gain: 1.0,
+            mic_gain: 1.0,
         }
     }
 }
@@ -129,6 +134,8 @@ impl Settings {
         if !["twitch", "kick", "rumble", "custom"].contains(&s.stream_service.as_str()) {
             s.stream_service = "twitch".to_string();
         }
+        s.system_gain = s.system_gain.clamp(0.0, 4.0);
+        s.mic_gain = s.mic_gain.clamp(0.0, 4.0);
         if !["cut", "fade"].contains(&s.scene_transition.as_str()) {
             s.scene_transition = "fade".to_string();
         }

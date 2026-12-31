@@ -115,10 +115,12 @@ impl AudioInput {
         device_id: Option<String>,
         timeline: Arc<AudioTimeline>,
         clock: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
+        gain: f32,
     ) -> Result<Self, String> {
         let awake = Arc::new(AtomicBool::new(false));
         let disposed = Arc::new(AtomicBool::new(false));
         let source = Arc::new(AudioSource::new());
+        source.set_gain(gain);
 
         let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<(), String>>();
 

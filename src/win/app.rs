@@ -483,6 +483,15 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
     Ok(())
 }
 
+fn cycle_gain(cur: f32) -> f32 {
+    const STEPS: [f32; 8] = [0.0, 0.25, 0.5, 0.75, 0.8, 1.0, 1.25, 1.5];
+    STEPS
+        .iter()
+        .copied()
+        .find(|&g| g > cur + 0.001)
+        .unwrap_or(STEPS[0])
+}
+
 fn presets_file() -> PathBuf {
     home_dir().join("presets.json")
 }
@@ -864,6 +873,8 @@ impl App {
             out_size: spec.out_size,
             stream: spec.stream,
             scene,
+            system_gain: self.settings.system_gain,
+            mic_gain: self.settings.mic_gain,
         };
         let tx = self.tx.clone();
         let rec = Arc::new(Recorder::new(
@@ -2202,6 +2213,26 @@ impl App {
             PaletteAction::ToggleBool(BoolSetting::SystemSound),
         ));
         v.push(PaletteItem::new(
+            format!(
+                "PC sound volume: {:.0}% (cycle)",
+                self.settings.system_gain * 100.0
+            ),
+            "Mixer gain for PC sound (0-200%)",
+            "Settings",
+            "volume gain pc sound audio mixer level",
+            PaletteAction::CycleSystemGain,
+        ));
+        v.push(PaletteItem::new(
+            format!(
+                "Microphone volume: {:.0}% (cycle)",
+                self.settings.mic_gain * 100.0
+            ),
+            "Mixer gain for the microphone (0-200%)",
+            "Settings",
+            "volume gain microphone mic audio mixer level",
+            PaletteAction::CycleMicGain,
+        ));
+        v.push(PaletteItem::new(
             format!("Microphone: {}", onoff(self.settings.microphone)),
             "Toggle recording your microphone",
             "Settings",
@@ -2413,6 +2444,22 @@ impl App {
                     } else {
                         format!("Scene transition: Fade {ms} ms")
                     },
+                    false,
+                );
+            }
+            PaletteAction::CycleSystemGain => {
+                self.settings.system_gain = cycle_gain(self.settings.system_gain);
+                self.settings.save();
+                self.set_notice(
+                    format!("PC sound volume: {:.0}%", self.settings.system_gain * 100.0),
+                    false,
+                );
+            }
+            PaletteAction::CycleMicGain => {
+                self.settings.mic_gain = cycle_gain(self.settings.mic_gain);
+                self.settings.save();
+                self.set_notice(
+                    format!("Microphone volume: {:.0}%", self.settings.mic_gain * 100.0),
                     false,
                 );
             }
