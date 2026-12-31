@@ -258,6 +258,67 @@ pub fn render_scene(scene: &Scene, width: usize, height: usize) -> Option<Vec<u8
     Some(out)
 }
 
+use super::grabbers::Grabber;
+
+/// Live grabber that renders a scene on every tick, so scenes can be recorded or streamed.
+pub struct SceneGrabber {
+    scene: Scene,
+    width: i32,
+    height: i32,
+    buf: Vec<u8>,
+}
+
+impl SceneGrabber {
+    pub fn new(scene: Scene) -> Self {
+        let (w, h) = if scene.width > 0 && scene.height > 0 {
+            (scene.width as i32 & !1, scene.height as i32 & !1)
+        } else {
+            let r = Targets::union(&Targets::monitors());
+            ((r.width().max(2)) & !1, (r.height().max(2)) & !1)
+        };
+        Self {
+            scene,
+            width: w.max(2),
+            height: h.max(2),
+            buf: Vec::new(),
+        }
+    }
+}
+
+impl Grabber for SceneGrabber {
+    fn width(&self) -> i32 {
+        self.width
+    }
+
+    fn height(&self) -> i32 {
+        self.height
+    }
+
+    fn ended(&self) -> bool {
+        false
+    }
+
+    fn kind_name(&self) -> &'static str {
+        "SceneGrabber"
+    }
+
+    fn grab(&mut self, read: &mut dyn FnMut(*const u8, usize, i32, i32)) -> bool {
+        match render_scene(&self.scene, self.width as usize, self.height as usize) {
+            Some(buf) => {
+                self.buf = buf;
+                read(
+                    self.buf.as_ptr(),
+                    self.width as usize * 4,
+                    self.width,
+                    self.height,
+                );
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

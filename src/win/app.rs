@@ -836,6 +836,7 @@ impl App {
             quality: spec.quality,
             out_size: spec.out_size,
             stream: spec.stream,
+            scene: None,
         };
         let tx = self.tx.clone();
         let rec = Arc::new(Recorder::new(

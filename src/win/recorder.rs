@@ -24,6 +24,7 @@ use crate::core::audio_timeline::AudioTimeline;
 use crate::core::formats::FfmpegArgs;
 use crate::core::mkv_writer::{MkvWriter, SAMPLE_RATE};
 use crate::core::pixels::{bgra_to_nv12, fit_into};
+use crate::core::scenes::Scene;
 
 use super::audio_input::AudioInput;
 use super::ffmpeg::Ffmpeg;
@@ -55,6 +56,8 @@ pub struct RecordOptions {
     pub out_size: Option<(u32, u32)>,
     /// When set, the capture is sent live to an RTMP(S) server instead of recording a master file.
     pub stream: Option<StreamConfig>,
+    /// When set, frames come from rendering this scene instead of a single capture target.
+    pub scene: Option<Scene>,
 }
 
 #[derive(Debug, Clone)]
@@ -313,17 +316,23 @@ fn run_recorder(
 
     let mut basic = false;
     loop {
-        let (mut grabber, mut note): (Box<dyn Grabber>, Option<String>) = if basic {
-            let g = GdiGrabber::new(&options.target, options.cursor)?;
-            let n = if options.target.window != 0 {
-                Some(BASIC_NOTE.to_string())
+        let (mut grabber, mut note): (Box<dyn Grabber>, Option<String>) =
+            if let Some(scene) = options.scene.clone() {
+                (
+                    Box::new(super::scene_render::SceneGrabber::new(scene)),
+                    None,
+                )
+            } else if basic {
+                let g = GdiGrabber::new(&options.target, options.cursor)?;
+                let n = if options.target.window != 0 {
+                    Some(BASIC_NOTE.to_string())
+                } else {
+                    None
+                };
+                (Box::new(g), n)
             } else {
-                None
+                open_grabber(&options.target, options.cursor, options.fps)?
             };
-            (Box::new(g), n)
-        } else {
-            open_grabber(&options.target, options.cursor, options.fps)?
-        };
 
         let mut w = grabber.width() & !1;
         let mut h = grabber.height() & !1;
