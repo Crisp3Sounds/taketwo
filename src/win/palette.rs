@@ -59,6 +59,8 @@ pub enum PaletteAction {
     ShowMain,
     Quit,
     RunBang(String),
+    SetScene(String),
+    RecordScene,
     Noop,
 }
 

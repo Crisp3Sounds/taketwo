@@ -27,6 +27,7 @@ use windows::core::PCWSTR;
 
 use crate::core::formats::Format;
 use crate::core::presets::{self, BangArgs, BangCommand, Preset};
+use crate::core::scenes::{Scene, SceneStore};
 
 use super::audio_input::AudioInput;
 use super::ffmpeg::{ExportError, Ffmpeg};
@@ -201,6 +202,7 @@ struct StartSpec {
     duration: Option<u32>,
     out_size: Option<(u32, u32)>,
     stream: Option<StreamConfig>,
+    scene: Option<Scene>,
 }
 
 #[derive(Clone)]
@@ -271,6 +273,7 @@ pub struct App {
     rec_live: bool,
 
     presets: Vec<Preset>,
+    scenes: SceneStore,
     palette_hwnd: Option<HWND>,
     pending_start: Option<StartSpec>,
     preview: Option<Pixmap>,
@@ -424,6 +427,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         rec_limit: None,
         rec_live: false,
         presets: presets::load_presets(&presets_file()),
+        scenes: SceneStore::load(&scenes_file()),
         palette_hwnd: None,
         pending_start: None,
         preview: None,
@@ -469,6 +473,10 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
 
 fn presets_file() -> PathBuf {
     home_dir().join("presets.json")
+}
+
+fn scenes_file() -> PathBuf {
+    home_dir().join("scenes.json")
 }
 
 fn source_from_settings(s: &Settings) -> Source {
@@ -802,6 +810,7 @@ impl App {
             duration: None,
             out_size: None,
             stream: None,
+            scene: None,
         })
     }
 
@@ -826,6 +835,7 @@ impl App {
 
     fn start_with_spec(&mut self, spec: StartSpec) {
         let live = spec.stream.is_some();
+        let scene = spec.scene.clone();
         let options = RecordOptions {
             target: spec.target,
             cursor: self.settings.cursor,
@@ -836,7 +846,7 @@ impl App {
             quality: spec.quality,
             out_size: spec.out_size,
             stream: spec.stream,
-            scene: None,
+            scene,
         };
         let tx = self.tx.clone();
         let rec = Arc::new(Recorder::new(
@@ -893,6 +903,7 @@ impl App {
             duration: args.duration_secs,
             out_size,
             stream: None,
+            scene: None,
         };
         self.launch_spec(spec);
     }
@@ -1002,6 +1013,45 @@ impl App {
             duration: args.duration_secs,
             out_size,
             stream: Some(stream),
+            scene: None,
+        };
+        self.launch_spec(spec);
+    }
+
+    fn start_scene_record(&mut self) {
+        if self.phase != RecPhase::Idle || self.picker_open || self.countdown.is_some() {
+            self.set_notice("Finish the current recording first.", true);
+            return;
+        }
+        let Some(scene) = self.scenes.active_scene().cloned() else {
+            self.set_notice("No scenes found. Check scenes.json.", true);
+            return;
+        };
+        let r = Targets::union(&self.monitors);
+        let width = (if scene.width > 0 {
+            scene.width
+        } else {
+            r.width().max(2) as u32
+        }) & !1;
+        let height = (if scene.height > 0 {
+            scene.height
+        } else {
+            r.height().max(2) as u32
+        }) & !1;
+        if self.rec_live {
+            self.set_notice("Stop streaming first.", true);
+            return;
+        }
+        let spec = StartSpec {
+            target: CaptureTarget::of_monitors(self.monitors.clone()),
+            format: Format::get(&self.settings.format),
+            quality: self.settings.quality,
+            fps: self.settings.fps,
+            countdown: self.settings.countdown,
+            duration: None,
+            out_size: Some((width.max(2), height.max(2))),
+            stream: None,
+            scene: Some(scene),
         };
         self.launch_spec(spec);
     }
@@ -2026,6 +2076,38 @@ impl App {
             "live stream broadcast twitch kick rumble",
             PaletteAction::GoLive,
         ));
+        if let Some(active) = self.scenes.active.clone() {
+            v.push(PaletteItem::new(
+                "Record active scene",
+                format!("Scene: {active} — renders the scene layers (software compositor)"),
+                "Scenes",
+                "scene record composite layers",
+                PaletteAction::RecordScene,
+            ));
+        }
+        for (i, name) in self
+            .scenes
+            .scenes
+            .iter()
+            .map(|s| s.name.clone())
+            .enumerate()
+        {
+            let active = self.scenes.active.as_deref() == Some(name.as_str());
+            v.push(PaletteItem::new(
+                format!("Scene: {name}"),
+                if active {
+                    format!(
+                        "Active scene · {} source(s)",
+                        self.scenes.scenes[i].sources.len()
+                    )
+                } else {
+                    "Switch the active scene".to_string()
+                },
+                "Scenes",
+                "scene switch composite layers",
+                PaletteAction::SetScene(name),
+            ));
+        }
         if busy {
             v.push(PaletteItem::new(
                 if self.paused { "Resume" } else { "Pause" },
@@ -2277,6 +2359,15 @@ impl App {
             PaletteAction::ShowMain => self.show_main(),
             PaletteAction::Quit => self.request_quit(),
             PaletteAction::RunBang(s) => self.run_bang(&s),
+            PaletteAction::SetScene(name) => {
+                if self.scenes.set_active(&name) {
+                    let _ = self.scenes.save(&scenes_file());
+                    self.set_notice(format!("Active scene: {name}"), false);
+                } else {
+                    self.set_notice(format!("Scene not found: {name}"), true);
+                }
+            }
+            PaletteAction::RecordScene => self.start_scene_record(),
             PaletteAction::Noop => {}
         }
     }
@@ -2573,6 +2664,42 @@ impl App {
             return "Error: empty command".to_string();
         }
         if trimmed.starts_with('!') {
+            let low = trimmed.to_ascii_lowercase();
+            if low == "!scenes" || low == "!scene" {
+                return if self.scenes.scenes.is_empty() {
+                    "No scenes.".to_string()
+                } else {
+                    self.scenes
+                        .scenes
+                        .iter()
+                        .map(|s| {
+                            format!(
+                                "{}: {}{}",
+                                s.name,
+                                s.sources.len(),
+                                if self.scenes.active.as_deref() == Some(s.name.as_str()) {
+                                    " (active)"
+                                } else {
+                                    ""
+                                }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+            }
+            if let Some(rest) = low.strip_prefix("!scene ") {
+                let name = trimmed[7..].trim().to_string();
+                let _ = rest;
+                if self.scenes.set_active(&name) {
+                    let _ = self.scenes.save(&scenes_file());
+                    return format!(
+                        "Active scene: {}",
+                        self.scenes.active.clone().unwrap_or(name)
+                    );
+                }
+                return format!("Error: scene not found: {name}");
+            }
             let preview = match presets::describe_bang(trimmed, &self.presets) {
                 Ok(p) => p,
                 Err(e) => return format!("Error: {e}"),
