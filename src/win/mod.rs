@@ -1,0 +1,16 @@
+pub mod app;
+pub mod audio_input;
+pub mod ffmpeg;
+pub mod grabbers;
+pub mod hotkeys;
+pub mod log;
+pub mod native;
+pub mod picker;
+pub mod recorder;
+pub mod screenshot;
+pub mod sections;
+pub mod settings;
+pub mod targets;
+pub mod tray;
+pub mod ui;
+pub mod updater;
