@@ -3,6 +3,7 @@ pub mod audio_input;
 pub mod ffmpeg;
 pub mod grabbers;
 pub mod hotkeys;
+pub mod ipc;
 pub mod log;
 pub mod native;
 pub mod palette;

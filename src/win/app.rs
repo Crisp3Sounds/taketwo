@@ -133,6 +133,10 @@ pub enum AppEvent {
     UpdateChecked(Option<Update>, Option<String>),
     UpdateInstalled(Result<(), (bool, String)>),
     UpdateCleanDone,
+    Control {
+        line: String,
+        reply: Sender<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -283,7 +287,7 @@ pub struct App {
     quitting: bool,
 }
 
-pub fn run(startup_notice: Option<&str>) -> Result<(), String> {
+pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), String> {
     Settings::move_from_old_name();
     let settings = Settings::load();
     let monitors = Targets::monitors();
@@ -432,7 +436,7 @@ pub fn run(startup_notice: Option<&str>) -> Result<(), String> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
     }
 
-    app.init(startup_notice);
+    app.init(startup_notice, start_hidden);
 
     unsafe {
         let mut msg = MSG::default();
@@ -554,10 +558,19 @@ fn scan_recents(folder: &Path) -> Vec<RecentItem> {
 }
 
 impl App {
-    fn init(&mut self, startup_notice: Option<&str>) {
+    fn init(&mut self, startup_notice: Option<&str>, start_hidden: bool) {
         self.refresh_monitors();
         self.recent = scan_recents(Path::new(&self.settings.folder));
         self.mic_cache = AudioInput::microphones();
+        let tx_ctl = self.tx.clone();
+        super::ipc::spawn_server(move |line| {
+            let (rtx, rrx) = mpsc::channel::<String>();
+            if tx_ctl.send(AppEvent::Control { line, reply: rtx }).is_err() {
+                return "Error: Taketwo is shutting down.".to_string();
+            }
+            rrx.recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|_| "Error: timed out waiting for Taketwo.".to_string())
+        });
         if !Hotkeys::register(self.hwnd) {
             Log::write("Some global hotkeys were already in use.");
         }
@@ -574,9 +587,11 @@ impl App {
         }
         unsafe {
             let _ = SetTimer(self.hwnd, TIMER_ID, 33, None);
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            let _ = UpdateWindow(self.hwnd);
-            let _ = SetForegroundWindow(self.hwnd);
+            if !start_hidden {
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                let _ = UpdateWindow(self.hwnd);
+                let _ = SetForegroundWindow(self.hwnd);
+            }
         }
         self.spawn_update_check();
         let tx = self.tx.clone();
@@ -2455,6 +2470,189 @@ impl App {
                 }
             }
             AppEvent::UpdateCleanDone => {}
+            AppEvent::Control { line, reply } => {
+                let out = self.handle_control(&line);
+                let _ = reply.send(out);
+                self.invalidate();
+            }
+        }
+    }
+
+    fn state_name(&self) -> &'static str {
+        if self.countdown.is_some() {
+            return "countdown";
+        }
+        match self.phase {
+            RecPhase::Idle => {
+                if self.export.is_some() {
+                    "exporting"
+                } else {
+                    "idle"
+                }
+            }
+            RecPhase::Starting => "starting",
+            RecPhase::Recording => {
+                if self.rec_live {
+                    "live"
+                } else {
+                    "recording"
+                }
+            }
+            RecPhase::Stopping => "stopping",
+        }
+    }
+
+    fn status_json(&self) -> String {
+        let (source, detail) = self.source_summary();
+        let elapsed = self
+            .rec
+            .as_ref()
+            .map(|r| (r.elapsed().as_secs_f64() * 1000.0).round() / 1000.0)
+            .unwrap_or(0.0);
+        let preset_names: Vec<&str> = self.presets.iter().map(|p| p.name.as_str()).collect();
+        serde_json::json!({
+            "version": Updater::CURRENT.to_string(),
+            "state": self.state_name(),
+            "paused": self.paused,
+            "elapsed": elapsed,
+            "limit_secs": self.rec_limit,
+            "live": self.rec_live,
+            "source": source,
+            "detail": detail,
+            "format": self.settings.format,
+            "fps": self.settings.fps,
+            "quality": self.settings.quality,
+            "countdown": self.settings.countdown,
+            "stream_service": self.settings.stream_service,
+            "stream_bitrate": self.settings.stream_bitrate,
+            "stream_key_set": !self.settings.stream_key_enc.is_empty(),
+            "export_progress": self.export.as_ref().map(|j| j.progress.load(Ordering::Relaxed)),
+            "presets": preset_names,
+            "notice": self.notice.as_ref().map(|n| n.text.clone()),
+        })
+        .to_string()
+    }
+
+    fn control_outcome(&self, ok: String) -> String {
+        if let Some(n) = &self.notice {
+            if n.error {
+                return format!("Error: {}", n.text);
+            }
+        }
+        ok
+    }
+
+    /// Handles a line from the command-line control pipe and returns the reply text.
+    fn handle_control(&mut self, line: &str) -> String {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return "Error: empty command".to_string();
+        }
+        if trimmed.starts_with('!') {
+            let preview = match presets::describe_bang(trimmed, &self.presets) {
+                Ok(p) => p,
+                Err(e) => return format!("Error: {e}"),
+            };
+            self.notice = None;
+            self.run_bang(trimmed);
+            if let Some(n) = &self.notice {
+                if n.error {
+                    return format!("Error: {}", n.text);
+                }
+                return n.text.clone();
+            }
+            return preview;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+        let rest = parts.collect::<Vec<_>>().join(" ");
+        match cmd.as_str() {
+            "status" => self.status_json(),
+            "help" => "Commands: status, start, stop, pause, resume, toggle, record ..., live ..., screenshot [area], area, bang \"...\", presets, open, quit".to_string(),
+            "start" => {
+                if self.phase != RecPhase::Idle || self.countdown.is_some() || self.picker_open
+                {
+                    return format!("Error: busy ({})", self.state_name());
+                }
+                self.notice = None;
+                self.begin_record();
+                self.control_outcome("Recording started.".to_string())
+            }
+            "stop" => match self.phase {
+                RecPhase::Starting | RecPhase::Recording => {
+                    let live = self.rec_live;
+                    self.stop_recording();
+                    if live {
+                        "Stopping stream.".to_string()
+                    } else {
+                        "Stopping recording.".to_string()
+                    }
+                }
+                RecPhase::Stopping => "Error: already stopping.".to_string(),
+                RecPhase::Idle => "Error: not recording.".to_string(),
+            },
+            "toggle" => {
+                self.toggle_record();
+                format!("State: {}", self.state_name())
+            }
+            "pause" => {
+                if self.phase == RecPhase::Recording && !self.paused {
+                    self.toggle_pause();
+                    "Paused.".to_string()
+                } else if self.paused {
+                    "Already paused.".to_string()
+                } else {
+                    "Error: not recording.".to_string()
+                }
+            }
+            "resume" => {
+                if self.phase == RecPhase::Recording && self.paused {
+                    self.toggle_pause();
+                    "Resumed.".to_string()
+                } else if self.phase == RecPhase::Recording {
+                    "Not paused.".to_string()
+                } else {
+                    "Error: not recording.".to_string()
+                }
+            }
+            "screenshot" => {
+                if rest.starts_with("area") {
+                    self.open_picker(AreaMode::Screenshot);
+                    "Opening the area screenshot picker.".to_string()
+                } else {
+                    self.notice = None;
+                    self.screenshot_current();
+                    self.control_outcome("Screenshot requested.".to_string())
+                }
+            }
+            "area" | "record-area" => {
+                self.open_picker(AreaMode::Record);
+                "Opening the area picker.".to_string()
+            }
+            "open" | "show" => {
+                self.show_main();
+                "Opened.".to_string()
+            }
+            "quit" | "exit" => {
+                self.request_quit();
+                "Quitting.".to_string()
+            }
+            "presets" => {
+                if self.presets.is_empty() {
+                    "No presets.".to_string()
+                } else {
+                    self.presets
+                        .iter()
+                        .map(|p| {
+                            let d = presets::describe_bang(&p.name, &self.presets)
+                                .unwrap_or_else(|_| p.name.clone());
+                            format!("{} - {}", p.name, d)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+            _ => format!("Error: unknown command '{cmd}'. Try 'help'."),
         }
     }
 

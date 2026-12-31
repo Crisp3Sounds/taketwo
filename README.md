@@ -59,6 +59,28 @@ Supported duration units are `s`, `m`, `h`; resolutions include `720p`, `1080p`,
 - The stream key is encrypted with Windows DPAPI (`stream_key_enc` in settings) and is never shown in palette previews.
 - With "Save local copy while streaming" on, one encode is sent to both the stream and a local `.mkv` file (saved in your output folder) using FFmpeg's tee muxer.
 
+## Command line (CLI / PowerShell)
+
+`taketwo-cli.exe` (built next to `Taketwo.exe`) is the console companion for terminals. It forwards commands to the running `Taketwo.exe` over a local named pipe, starts it hidden in the tray if needed, and prints the reply — so PowerShell and cmd wait for it and capture the output. `Taketwo.exe` itself also accepts the same commands (useful from cmd with redirection or scripts).
+
+```powershell
+taketwo-cli.exe --help
+taketwo-cli.exe status                 # JSON: state, elapsed, source, format, fps, presets...
+taketwo-cli.exe record 30s 3440x1440 60fps
+taketwo-cli.exe record --duration 2m --size 1080p --format mkv --quality high
+taketwo-cli.exe live --service twitch --bitrate 6000k --fps 60
+taketwo-cli.exe screenshot             # current source
+taketwo-cli.exe screenshot --area      # pick an area
+taketwo-cli.exe area                   # pick an area to record
+taketwo-cli.exe start | stop | pause | resume | toggle
+taketwo-cli.exe bang "!save !clip = !rec 30s 3440x1440 60fps"
+taketwo-cli.exe bang "!key <stream key>"   # or use the palette to avoid shell history
+taketwo-cli.exe presets
+taketwo-cli.exe open | quit
+```
+
+Commands are delivered over a local named pipe (`\\.\pipe\taketwo-ctl-v1`) to the running instance; errors exit with a non-zero status. `Taketwo.exe --background` starts the app hidden in the tray.
+
 ## Where files go
 
 - Recordings and screenshots: `Videos\Taketwo` by default (change it in the app)

@@ -33,6 +33,16 @@ The main window lets you:
 While recording, a small bar at the bottom of the screen shows the time,
 audio levels, and Pause/Stop buttons. You can drag it out of the way.
 
+Terminal / PowerShell (run taketwo-cli.exe next to Taketwo.exe):
+  taketwo-cli.exe --help
+  taketwo-cli.exe status
+  taketwo-cli.exe record 30s 3440x1440 60fps
+  taketwo-cli.exe live --service twitch --bitrate 6000k
+  taketwo-cli.exe screenshot --area
+  taketwo-cli.exe stop
+Commands are sent to the running Taketwo; if it is not running it starts
+hidden in the tray, runs the command, and stays available.
+
 Recordings and screenshots go to Videos\Taketwo unless you change the folder.
 Screenshots are saved as PNG and also copied to the clipboard as an image.
 If something goes wrong, details are in %LOCALAPPDATA%\Taketwo\log.txt

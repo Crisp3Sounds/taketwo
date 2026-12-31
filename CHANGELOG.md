@@ -12,6 +12,7 @@
 - Streaming bitrate, optional resolution downscale, service and local-copy settings, also reachable as palette commands
 - Optional local MKV copy written from the same encode while streaming (FFmpeg tee muxer)
 - Go live / End live controls in the main window and tray menu
+- Console companion `taketwo-cli.exe` and command-line interface of `Taketwo.exe`: `--help`, `--version`, `status` (JSON), `record`, `live`, `screenshot [--area]`, `area`, `start`, `stop`, `pause`, `resume`, `toggle`, `bang`, `presets`, `open`, `quit`; commands are forwarded over a local named pipe to the running instance, which auto-starts hidden in the tray when needed; `--background` starts hidden
 
 ### Changed
 
