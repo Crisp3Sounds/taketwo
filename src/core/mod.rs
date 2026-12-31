@@ -1,5 +1,6 @@
 pub mod audio_timeline;
 pub mod cli;
+pub mod compose;
 pub mod formats;
 pub mod mkv_writer;
 pub mod pixels;
