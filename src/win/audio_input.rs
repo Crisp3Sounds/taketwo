@@ -19,6 +19,7 @@ use windows::Win32::System::Com::{
 };
 use windows::core::{GUID, PCWSTR};
 
+use crate::core::audio_dsp::MicFilter;
 use crate::core::audio_timeline::{AudioSource, AudioTimeline};
 use crate::core::mkv_writer::SAMPLE_RATE;
 
@@ -347,6 +348,11 @@ fn audio_thread(
             }
         };
 
+        let mut mic_filter = if loopback {
+            None
+        } else {
+            Some(MicFilter::new(SAMPLE_RATE as f32))
+        };
         let mut resampler = StereoResampler::new(active.sample_rate, SAMPLE_RATE as u32);
         let mut raw_stereo = Vec::<f32>::with_capacity(4800);
         let mut resampled = Vec::<f32>::with_capacity(4800);
@@ -425,6 +431,9 @@ fn audio_thread(
                     let _ = active.capture.ReleaseBuffer(num_frames);
 
                     resampler.process(&raw_stereo, &mut resampled);
+                    if let Some(filter) = &mut mic_filter {
+                        filter.process(&mut resampled);
+                    }
                     if let Some(t) = now {
                         if !resampled.is_empty() {
                             let t = (t + offset_ms as f64 / 1000.0).max(0.0);

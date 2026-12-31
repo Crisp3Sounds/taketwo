@@ -1,3 +1,4 @@
+pub mod audio_dsp;
 pub mod audio_timeline;
 pub mod cli;
 pub mod compose;
