@@ -3113,6 +3113,17 @@ impl App {
         let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
         let rest = parts.collect::<Vec<_>>().join(" ");
         match cmd.as_str() {
+            "ocr" => {
+                let path = rest.trim().trim_matches('"');
+                if path.is_empty() {
+                    return "Error: usage: ocr <image path>".to_string();
+                }
+                match super::ocr::recognize_file(std::path::Path::new(path)) {
+                    Ok(text) if text.trim().is_empty() => "(no text found)".to_string(),
+                    Ok(text) => text,
+                    Err(e) => format!("Error: {e}"),
+                }
+            }
             "status" => self.status_json(),
             "help" => "Commands: status, start, stop, pause, resume, toggle, record ..., live ..., screenshot [area], area, bang \"...\", presets, open, quit".to_string(),
             "start" => {

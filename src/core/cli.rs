@@ -176,6 +176,13 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             }
         }
         "area" => Ok(Cli::Send("area".to_string())),
+        "ocr" => {
+            if rest.is_empty() {
+                Err("Usage: taketwo-cli.exe ocr <image path>".to_string())
+            } else {
+                Ok(Cli::Send(format!("ocr {}", rest.join(" "))))
+            }
+        }
         "open" | "show" => Ok(Cli::Send("open".to_string())),
         "quit" | "exit" => Ok(Cli::Send("quit".to_string())),
         "presets" => Ok(Cli::Send("presets".to_string())),

@@ -6,6 +6,7 @@ pub mod hotkeys;
 pub mod ipc;
 pub mod log;
 pub mod native;
+pub mod ocr;
 pub mod palette;
 pub mod picker;
 pub mod recorder;
