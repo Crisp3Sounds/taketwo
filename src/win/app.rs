@@ -492,6 +492,11 @@ fn cycle_gain(cur: f32) -> f32 {
         .unwrap_or(STEPS[0])
 }
 
+fn cycle_offset(cur: i32) -> i32 {
+    const STEPS: [i32; 9] = [-500, -250, -100, -50, 0, 50, 100, 250, 500];
+    STEPS.iter().copied().find(|&v| v > cur).unwrap_or(STEPS[0])
+}
+
 fn presets_file() -> PathBuf {
     home_dir().join("presets.json")
 }
@@ -875,6 +880,8 @@ impl App {
             scene,
             system_gain: self.settings.system_gain,
             mic_gain: self.settings.mic_gain,
+            system_offset_ms: self.settings.system_offset_ms,
+            mic_offset_ms: self.settings.mic_offset_ms,
         };
         let tx = self.tx.clone();
         let rec = Arc::new(Recorder::new(
@@ -2233,6 +2240,26 @@ impl App {
             PaletteAction::CycleMicGain,
         ));
         v.push(PaletteItem::new(
+            format!(
+                "PC sound offset: {} ms (cycle)",
+                self.settings.system_offset_ms
+            ),
+            "Sync offset for PC sound (negative = earlier)",
+            "Settings",
+            "offset sync delay pc sound audio mixer",
+            PaletteAction::CycleSystemOffset,
+        ));
+        v.push(PaletteItem::new(
+            format!(
+                "Microphone offset: {} ms (cycle)",
+                self.settings.mic_offset_ms
+            ),
+            "Sync offset for the microphone (negative = earlier)",
+            "Settings",
+            "offset sync delay microphone mic audio mixer",
+            PaletteAction::CycleMicOffset,
+        ));
+        v.push(PaletteItem::new(
             format!("Microphone: {}", onoff(self.settings.microphone)),
             "Toggle recording your microphone",
             "Settings",
@@ -2460,6 +2487,22 @@ impl App {
                 self.settings.save();
                 self.set_notice(
                     format!("Microphone volume: {:.0}%", self.settings.mic_gain * 100.0),
+                    false,
+                );
+            }
+            PaletteAction::CycleSystemOffset => {
+                self.settings.system_offset_ms = cycle_offset(self.settings.system_offset_ms);
+                self.settings.save();
+                self.set_notice(
+                    format!("PC sound offset: {} ms", self.settings.system_offset_ms),
+                    false,
+                );
+            }
+            PaletteAction::CycleMicOffset => {
+                self.settings.mic_offset_ms = cycle_offset(self.settings.mic_offset_ms);
+                self.settings.save();
+                self.set_notice(
+                    format!("Microphone offset: {} ms", self.settings.mic_offset_ms),
                     false,
                 );
             }

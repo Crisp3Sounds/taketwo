@@ -116,6 +116,7 @@ impl AudioInput {
         timeline: Arc<AudioTimeline>,
         clock: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
         gain: f32,
+        offset_ms: i32,
     ) -> Result<Self, String> {
         let awake = Arc::new(AtomicBool::new(false));
         let disposed = Arc::new(AtomicBool::new(false));
@@ -136,7 +137,8 @@ impl AudioInput {
             })
             .spawn(move || {
                 audio_thread(
-                    loopback, device_id, timeline, clock, source_w, awake_w, disposed_w, init_tx,
+                    loopback, device_id, timeline, clock, offset_ms, source_w, awake_w, disposed_w,
+                    init_tx,
                 );
             })
             .map_err(|e| e.to_string())?;
@@ -321,6 +323,7 @@ fn audio_thread(
     device_id: Option<String>,
     timeline: Arc<AudioTimeline>,
     clock: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
+    offset_ms: i32,
     source: Arc<AudioSource>,
     awake: Arc<AtomicBool>,
     disposed: Arc<AtomicBool>,
@@ -424,6 +427,7 @@ fn audio_thread(
                     resampler.process(&raw_stereo, &mut resampled);
                     if let Some(t) = now {
                         if !resampled.is_empty() {
+                            let t = (t + offset_ms as f64 / 1000.0).max(0.0);
                             timeline.add(&source, (t * SAMPLE_RATE as f64) as i64, &resampled);
                         }
                     }

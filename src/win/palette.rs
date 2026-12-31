@@ -57,6 +57,8 @@ pub enum PaletteAction {
     CycleSceneTransition,
     CycleSystemGain,
     CycleMicGain,
+    CycleSystemOffset,
+    CycleMicOffset,
     OpenFolder,
     CheckUpdates,
     ShowMain,

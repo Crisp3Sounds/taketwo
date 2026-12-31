@@ -45,6 +45,9 @@ pub struct Settings {
     /// Mixer strip gains for PC sound and microphone (1.0 = 100%, 0..=4).
     pub system_gain: f32,
     pub mic_gain: f32,
+    /// Sync offsets in milliseconds for the two mixer strips.
+    pub system_offset_ms: i32,
+    pub mic_offset_ms: i32,
 }
 
 impl Default for Settings {
@@ -78,6 +81,8 @@ impl Default for Settings {
             stream_copy_local: true,
             system_gain: 1.0,
             mic_gain: 1.0,
+            system_offset_ms: 0,
+            mic_offset_ms: 0,
         }
     }
 }
@@ -136,6 +141,8 @@ impl Settings {
         }
         s.system_gain = s.system_gain.clamp(0.0, 4.0);
         s.mic_gain = s.mic_gain.clamp(0.0, 4.0);
+        s.system_offset_ms = s.system_offset_ms.clamp(-2000, 2000);
+        s.mic_offset_ms = s.mic_offset_ms.clamp(-2000, 2000);
         if !["cut", "fade"].contains(&s.scene_transition.as_str()) {
             s.scene_transition = "fade".to_string();
         }

@@ -61,6 +61,9 @@ pub struct RecordOptions {
     /// Mixer strip gains (1.0 = 100%).
     pub system_gain: f32,
     pub mic_gain: f32,
+    /// Mixer strip sync offsets in milliseconds (positive = later).
+    pub system_offset_ms: i32,
+    pub mic_offset_ms: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -998,6 +1001,7 @@ fn open_sound(
             Arc::clone(timeline),
             make_clock(),
             options.system_gain,
+            options.system_offset_ms,
         ) {
             Ok(a) => Some(a),
             Err(e) => {
@@ -1020,6 +1024,7 @@ fn open_sound(
             Arc::clone(timeline),
             make_clock(),
             options.mic_gain,
+            options.mic_offset_ms,
         ) {
             Ok(a) => Some(a),
             Err(e) => {
