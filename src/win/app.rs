@@ -36,6 +36,7 @@ use super::hotkeys::{
     HOTKEY_AREA, HOTKEY_PALETTE, HOTKEY_PAUSE, HOTKEY_RECORD, HOTKEY_SHOT, Hotkeys,
 };
 use super::log::{Log, home_dir};
+use super::music::{Player as MusicPlayer, Track};
 use super::native::{
     Rect, format_recording_stem, format_still_stem, open_shell, pick_folder, put_file_on_clipboard,
     put_media_on_clipboard, put_text_on_clipboard, show_in_explorer, to_wide,
@@ -300,6 +301,7 @@ pub struct App {
     pending: VecDeque<(Take, Format)>,
     recent: Vec<RecentItem>,
     last_screenshot: Option<PathBuf>,
+    music: Option<MusicPlayer>,
     notice: Option<Notice>,
     picker_open: bool,
 
@@ -457,6 +459,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         pending: VecDeque::new(),
         recent: Vec::new(),
         last_screenshot: None,
+        music: None,
         notice: None,
         picker_open: false,
         update: None,
@@ -2634,6 +2637,124 @@ impl App {
     }
 
     /// Handles `!scene …` commands: select, add, remove, or add a source layer.
+    /// Handles OpenSubsonic music playback: `!music play <query>`, pause/resume/next/prev/volume/status.
+    fn music_command(&mut self, rest: &str) -> String {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let cmd = tokens
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let usage =
+            "Usage: !music play <query> | pause | resume | next | prev | volume <0-100> | status";
+        match cmd.as_str() {
+            "play" => {
+                let query = tokens[1..].join(" ");
+                if query.trim().is_empty() {
+                    return "Error: usage: !music play <song or artist>".to_string();
+                }
+                if self.settings.subsonic_url.is_empty()
+                    || self.settings.subsonic_pass_enc.is_empty()
+                {
+                    return "Error: configure OpenSubsonic first with !subsonic <url> <user> <password>".to_string();
+                }
+                let Some(pass) = secret::unprotect(&self.settings.subsonic_pass_enc) else {
+                    return "Error: could not decrypt the OpenSubsonic password.".to_string();
+                };
+                let client = crate::core::subsonic::SubsonicClient::new(
+                    &self.settings.subsonic_url,
+                    &self.settings.subsonic_user,
+                    &pass,
+                );
+                let songs = match client.search_songs(&query) {
+                    Ok(s) => s,
+                    Err(e) => return format!("Error: OpenSubsonic search failed: {e}"),
+                };
+                if songs.is_empty() {
+                    return format!("No songs found for \"{query}\".");
+                }
+                let tracks: Vec<Track> = songs
+                    .iter()
+                    .map(|(id, title, artist)| Track {
+                        id: id.clone(),
+                        title: title.clone(),
+                        artist: artist.clone(),
+                        url: client.stream_url(id),
+                    })
+                    .collect();
+                if self.music.is_none() {
+                    match MusicPlayer::new() {
+                        Ok(p) => self.music = Some(p),
+                        Err(e) => return format!("Error: {e}"),
+                    }
+                }
+                let first = tracks[0].clone();
+                let Some(player) = self.music.as_mut() else {
+                    return "Error: music player unavailable.".to_string();
+                };
+                player.queue = tracks;
+                match player.play_index(0) {
+                    Ok(()) => format!(
+                        "Playing: {} — {} ({} result(s) queued)",
+                        first.title,
+                        first.artist,
+                        player.queue.len()
+                    ),
+                    Err(e) => format!("Error: {e}"),
+                }
+            }
+            "next" => match self.music.as_mut() {
+                Some(p) => match p.next() {
+                    Ok(()) => format!("Playing: {}", p.now_playing()),
+                    Err(e) => format!("Error: {e}"),
+                },
+                None => "Nothing is playing.".to_string(),
+            },
+            "prev" => match self.music.as_mut() {
+                Some(p) => match p.prev() {
+                    Ok(()) => format!("Playing: {}", p.now_playing()),
+                    Err(e) => format!("Error: {e}"),
+                },
+                None => "Nothing is playing.".to_string(),
+            },
+            "pause" => match self.music.as_ref() {
+                Some(p) => match p.pause() {
+                    Ok(()) => "Music paused.".to_string(),
+                    Err(e) => format!("Error: {e}"),
+                },
+                None => "Nothing is playing.".to_string(),
+            },
+            "resume" => match self.music.as_ref() {
+                Some(p) => match p.resume() {
+                    Ok(()) => "Music resumed.".to_string(),
+                    Err(e) => format!("Error: {e}"),
+                },
+                None => "Nothing is playing.".to_string(),
+            },
+            "volume" => {
+                let Some(v) = tokens.get(1).and_then(|t| t.parse::<f64>().ok()) else {
+                    return "Error: usage: !music volume <0-100>".to_string();
+                };
+                if self.music.is_none() {
+                    if let Ok(p) = MusicPlayer::new() {
+                        self.music = Some(p);
+                    }
+                }
+                match self.music.as_mut() {
+                    Some(p) => {
+                        p.set_volume(v);
+                        format!("Music volume: {:.0}%", v.clamp(0.0, 100.0))
+                    }
+                    None => "Error: music player unavailable.".to_string(),
+                }
+            }
+            "status" | "" => match self.music.as_ref() {
+                Some(p) => p.now_playing(),
+                None => "Nothing playing. Use !music play <query>.".to_string(),
+            },
+            _ => usage.to_string(),
+        }
+    }
+
     /// Handles `!subsonic` connection settings.
     fn subsonic_command(&mut self, rest: &str) -> String {
         let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -3157,6 +3278,9 @@ impl App {
         }
         if trimmed.starts_with('!') {
             let low = trimmed.to_ascii_lowercase();
+            if low == "!music" || low.starts_with("!music ") {
+                return self.music_command(trimmed[6..].trim());
+            }
             if low == "!subsonic" || low.starts_with("!subsonic ") {
                 return self.subsonic_command(trimmed[9..].trim());
             }

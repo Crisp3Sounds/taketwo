@@ -5,6 +5,7 @@ pub mod grabbers;
 pub mod hotkeys;
 pub mod ipc;
 pub mod log;
+pub mod music;
 pub mod native;
 pub mod ocr;
 pub mod palette;
