@@ -14,6 +14,13 @@ pub struct MicFilter {
     attack: f32,
     release: f32,
     gate_step: f32,
+    // Compressor / limiter state
+    comp_env: f32,
+    comp_gain: f32,
+    comp_attack: f32,
+    comp_release: f32,
+    comp_threshold: f32,
+    comp_ratio: f32,
 }
 
 impl MicFilter {
@@ -37,6 +44,12 @@ impl MicFilter {
             attack,
             release,
             gate_step: 1.0 - (-1.0 / (sample_rate * 0.004)).exp(),
+            comp_env: 0.0,
+            comp_gain: 1.0,
+            comp_attack: 1.0 - (-1.0 / (sample_rate * 0.002)).exp(),
+            comp_release: 1.0 - (-1.0 / (sample_rate * 0.080)).exp(),
+            comp_threshold: 0.6,
+            comp_ratio: 4.0,
         }
     }
 
@@ -65,8 +78,27 @@ impl MicFilter {
             }
             let _ = self.gate_step;
             let gain = self.gate_open.max(0.0).min(1.0);
-            frame[0] *= gain;
-            frame[1] *= gain;
+            for ch in 0..2 {
+                frame[ch] *= gain;
+            }
+            // Peak compressor / limiter (4:1 above ~-4.4 dBFS) to stop clipping on loud speech.
+            let level = frame[0].abs().max(frame[1].abs());
+            self.comp_env +=
+                (level - self.comp_env) * if level > self.comp_env { 0.3 } else { 0.02 };
+            let target = if self.comp_env > self.comp_threshold {
+                (self.comp_threshold + (self.comp_env - self.comp_threshold) / self.comp_ratio)
+                    / self.comp_env
+            } else {
+                1.0
+            };
+            let c = if target < self.comp_gain {
+                self.comp_attack
+            } else {
+                self.comp_release
+            };
+            self.comp_gain += (target - self.comp_gain) * c;
+            frame[0] *= self.comp_gain;
+            frame[1] *= self.comp_gain;
         }
     }
 }
@@ -112,6 +144,22 @@ mod tests {
         f.process(&mut loud);
         let tail = &loud[loud.len() - 20_000..];
         assert!(rms(tail) > 0.25, "loud tone rms {}", rms(tail));
+    }
+
+    #[test]
+    fn compressor_limits_loud_peaks() {
+        let mut f = MicFilter::new(48_000.0);
+        let mut loud: Vec<f32> = (0..24_000)
+            .flat_map(|i| {
+                let s = (2.0 * std::f32::consts::PI * 400.0 * i as f32 / 48_000.0).sin() * 0.98;
+                [s, s]
+            })
+            .collect();
+        f.process(&mut loud);
+        let tail = &loud[loud.len() - 12_000..];
+        let peak = tail.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak < 0.85, "peak should be compressed, got {peak}");
+        assert!(peak > 0.55, "signal should not be crushed, got {peak}");
     }
 
     #[test]
