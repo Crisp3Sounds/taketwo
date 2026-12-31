@@ -91,7 +91,7 @@ pub struct Update {
 pub struct Updater;
 
 impl Updater {
-    pub const CURRENT: Version = Version::new(1, 3, 0);
+    pub const CURRENT: Version = Version::new(1, 4, 0);
 
     fn staging_dir() -> PathBuf {
         home_dir().join("update")
@@ -618,6 +618,6 @@ mod tests {
         assert!(Version::new(1, 10, 0) > Version::new(1, 9, 9));
         assert!(Version::new(2, 0, 0) > Version::new(1, 99, 99));
         assert_eq!(Version::new(1, 3, 0).to_string(), "1.3.0");
-        assert!(Version::parse("v1.3.0").unwrap() == super::Updater::CURRENT);
+        assert_eq!(Version::parse("v1.4.0").unwrap(), super::Updater::CURRENT);
     }
 }

@@ -25,19 +25,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::core::formats::Format;
+use crate::core::presets::{self, BangArgs, BangCommand, Preset};
 
 use super::audio_input::AudioInput;
 use super::ffmpeg::{ExportError, Ffmpeg};
 use super::grabbers::CaptureTarget;
-use super::hotkeys::{HOTKEY_AREA, HOTKEY_PAUSE, HOTKEY_RECORD, HOTKEY_SHOT, Hotkeys};
-use super::log::Log;
+use super::hotkeys::{
+    HOTKEY_AREA, HOTKEY_PALETTE, HOTKEY_PAUSE, HOTKEY_RECORD, HOTKEY_SHOT, Hotkeys,
+};
+use super::log::{Log, home_dir};
 use super::native::{
-    Rect, format_recording_stem, open_shell, pick_folder, put_file_on_clipboard,
+    Rect, format_recording_stem, format_still_stem, open_shell, pick_folder, put_file_on_clipboard,
     put_media_on_clipboard, show_in_explorer, to_wide,
 };
+use super::palette::{self, PaletteAction, PaletteItem};
 use super::picker;
-use super::recorder::{RecordOptions, Recorder, Take};
+use super::recorder::{RecordOptions, Recorder, StreamConfig, Take};
 use super::screenshot::{self, Still};
+use super::secret;
 use super::settings::Settings;
 use super::targets::{MonitorTarget, Targets};
 use super::tray::{TRAY_CALLBACK_MSG, Tray, TrayClick, TrayItem};
@@ -93,7 +98,10 @@ pub enum AppEvent {
     ShowMain,
     ToggleRecord,
     TogglePause,
+    GoLive,
     Quit,
+    PaletteAction(PaletteAction),
+    PaletteDismissed,
     SetSource(Source),
     RecordArea,
     ScreenshotCurrent,
@@ -171,6 +179,19 @@ struct CountdownState {
     last_sec: u32,
 }
 
+/// Everything needed to start one recording, built from settings or a bang command.
+#[derive(Clone)]
+struct StartSpec {
+    target: CaptureTarget,
+    format: Format,
+    quality: usize,
+    fps: i32,
+    countdown: u32,
+    duration: Option<u32>,
+    out_size: Option<(u32, u32)>,
+    stream: Option<StreamConfig>,
+}
+
 #[derive(Clone)]
 struct Hit {
     x: f32,
@@ -194,6 +215,7 @@ enum Act {
     PopupWindows,
     ToggleRecord,
     TogglePause,
+    GoLive,
     ScreenshotCurrent,
     PopupMic,
     ToggleBool(BoolSetting),
@@ -230,6 +252,14 @@ pub struct App {
     peak: f32,
     last_export_progress: u32,
     last_update_progress: u32,
+
+    rec_format: Format,
+    rec_limit: Option<u32>,
+    rec_live: bool,
+
+    presets: Vec<Preset>,
+    palette_hwnd: Option<HWND>,
+    pending_start: Option<StartSpec>,
 
     countdown: Option<CountdownState>,
     countdown_win: Option<FloatWindow>,
@@ -353,6 +383,7 @@ pub fn run(startup_notice: Option<&str>) -> Result<(), String> {
     }
 
     let tray = Tray::new(hwnd, ui::ICON_ICO, ui::RECORDING_ICO)?;
+    let initial_format = Format::get(&settings.format);
 
     let mut app = Box::new(App {
         hwnd,
@@ -373,6 +404,12 @@ pub fn run(startup_notice: Option<&str>) -> Result<(), String> {
         peak: 0.0,
         last_export_progress: 0,
         last_update_progress: 0,
+        rec_format: initial_format,
+        rec_limit: None,
+        rec_live: false,
+        presets: presets::load_presets(&presets_file()),
+        palette_hwnd: None,
+        pending_start: None,
         countdown: None,
         countdown_win: None,
         countdown_pos: (0, 0),
@@ -409,6 +446,10 @@ pub fn run(startup_notice: Option<&str>) -> Result<(), String> {
     drop(app);
     Hotkeys::unregister(main_hwnd);
     Ok(())
+}
+
+fn presets_file() -> PathBuf {
+    home_dir().join("presets.json")
 }
 
 fn source_from_settings(s: &Settings) -> Source {
@@ -706,40 +747,64 @@ impl App {
     }
 
     fn begin_record(&mut self) {
-        if self.phase != RecPhase::Idle || self.picker_open {
-            return;
-        }
-        let (target, label, _) = match self.resolve(&self.source) {
-            Ok(v) => v,
+        let spec = match self.base_spec() {
+            Ok(s) => s,
             Err(e) => {
                 self.set_notice(e, true);
                 return;
             }
         };
-        let fmt = Format::get(&self.settings.format);
-        if fmt.audio_only && !(self.settings.system_sound || self.settings.microphone) {
+        self.launch_spec(spec);
+    }
+
+    fn base_spec(&self) -> Result<StartSpec, String> {
+        if self.phase != RecPhase::Idle || self.picker_open || self.countdown.is_some() {
+            return Err("Finish the current recording first.".to_string());
+        }
+        let (target, _, _) = self.resolve(&self.source)?;
+        Ok(StartSpec {
+            target,
+            format: Format::get(&self.settings.format),
+            quality: self.settings.quality,
+            fps: self.settings.fps,
+            countdown: self.settings.countdown,
+            duration: None,
+            out_size: None,
+            stream: None,
+        })
+    }
+
+    fn launch_spec(&mut self, spec: StartSpec) {
+        if spec.stream.is_none()
+            && spec.format.audio_only
+            && !(self.settings.system_sound || self.settings.microphone)
+        {
             self.set_notice(
                 "Sound-only formats need PC sound or microphone turned on.",
                 true,
             );
             return;
         }
-        if self.settings.countdown > 0 {
-            self.start_countdown(self.settings.countdown, target, label);
+        if spec.countdown > 0 {
+            self.pending_start = Some(spec.clone());
+            self.start_countdown(spec.countdown);
         } else {
-            self.start_recording_now(target, label);
+            self.start_with_spec(spec);
         }
     }
 
-    fn start_recording_now(&mut self, target: CaptureTarget, label: String) {
+    fn start_with_spec(&mut self, spec: StartSpec) {
+        let live = spec.stream.is_some();
         let options = RecordOptions {
-            target,
+            target: spec.target,
             cursor: self.settings.cursor,
             system_sound: self.settings.system_sound,
             microphone: self.settings.microphone,
             microphone_id: self.settings.microphone_id.clone(),
-            fps: self.settings.fps,
-            quality: self.settings.quality,
+            fps: spec.fps,
+            quality: spec.quality,
+            out_size: spec.out_size,
+            stream: spec.stream,
         };
         let tx = self.tx.clone();
         let rec = Arc::new(Recorder::new(
@@ -755,7 +820,9 @@ impl App {
         self.last_sec = 0;
         self.last_export_progress = 0;
         self.notice = None;
-        let _ = label;
+        self.rec_format = spec.format;
+        self.rec_limit = spec.duration;
+        self.rec_live = live;
         let tx2 = self.tx.clone();
         let _ = thread::Builder::new()
             .name("taketwo-wait-start".to_string())
@@ -766,6 +833,153 @@ impl App {
                 let _ = tx2.send(AppEvent::RecorderStarted(res));
             });
         self.invalidate();
+    }
+
+    fn start_bang_record(&mut self, args: BangArgs) {
+        if self.phase != RecPhase::Idle || self.picker_open || self.countdown.is_some() {
+            self.set_notice("Finish the current recording first.", true);
+            return;
+        }
+        let (target, _, _) = match self.resolve(&self.source) {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_notice(e, true);
+                return;
+            }
+        };
+        let out_size = match (args.width, args.height) {
+            (Some(w), Some(h)) => Some(((w & !1).max(2), (h & !1).max(2))),
+            _ => None,
+        };
+        let fmt_id = args.format.as_deref().unwrap_or(&self.settings.format);
+        let spec = StartSpec {
+            target,
+            format: Format::get(fmt_id),
+            quality: args.quality.unwrap_or(self.settings.quality).min(2),
+            fps: args.fps.unwrap_or(self.settings.fps),
+            countdown: args.countdown.unwrap_or(self.settings.countdown),
+            duration: args.duration_secs,
+            out_size,
+            stream: None,
+        };
+        self.launch_spec(spec);
+    }
+
+    fn stream_server(&self, service: &str) -> Option<String> {
+        match service {
+            "twitch" => Some("rtmps://live.twitch.tv/app".to_string()),
+            "kick" => Some("rtmps://fa723fc1b171.global-contribute.live-video.net/app".to_string()),
+            _ => {
+                let url = self
+                    .settings
+                    .stream_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string();
+                if url.is_empty() { None } else { Some(url) }
+            }
+        }
+    }
+
+    fn build_stream(
+        &self,
+        args: &BangArgs,
+    ) -> Result<(StreamConfig, Option<(u32, u32)>, i32), String> {
+        let service = args
+            .service
+            .clone()
+            .unwrap_or_else(|| self.settings.stream_service.clone());
+        let base = self.stream_server(&service).ok_or_else(|| {
+            "No stream server URL set. Use !url rtmp://... or choose Twitch or Kick.".to_string()
+        })?;
+        let key = secret::unprotect(&self.settings.stream_key_enc)
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| {
+                "No stream key saved. Type !key <your stream key> in the command palette."
+                    .to_string()
+            })?;
+        let url = format!("{}/{}", base, key.trim());
+        let bitrate_kbps = args
+            .bitrate_kbps
+            .unwrap_or(self.settings.stream_bitrate)
+            .clamp(300, 60_000);
+        let (w, h) = match (args.width, args.height) {
+            (Some(w), Some(h)) => (w & !1, h & !1),
+            _ => {
+                if self.settings.stream_width > 0 && self.settings.stream_height > 0 {
+                    (
+                        self.settings.stream_width & !1,
+                        self.settings.stream_height & !1,
+                    )
+                } else {
+                    (0, 0)
+                }
+            }
+        };
+        let out_size = if w >= 16 && h >= 16 {
+            Some((w, h))
+        } else {
+            None
+        };
+        let local = if self.settings.stream_copy_local {
+            let folder = PathBuf::from(&self.settings.folder);
+            fs::create_dir_all(&folder)
+                .map_err(|e| format!("Could not make the output folder: {e}"))?;
+            let stem = format_still_stem("Stream");
+            Some(screenshot::unique_output(&folder, &stem, ".mkv"))
+        } else {
+            None
+        };
+        let fps = args.fps.unwrap_or(self.settings.fps).clamp(5, 60);
+        Ok((
+            StreamConfig {
+                url,
+                bitrate_kbps,
+                save_local_to: local,
+            },
+            out_size,
+            fps,
+        ))
+    }
+
+    fn start_stream(&mut self, args: BangArgs) {
+        if self.phase != RecPhase::Idle || self.picker_open || self.countdown.is_some() {
+            self.set_notice("Finish the current recording first.", true);
+            return;
+        }
+        let (stream, out_size, fps) = match self.build_stream(&args) {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_notice(e, true);
+                return;
+            }
+        };
+        let (target, _, _) = match self.resolve(&self.source) {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_notice(e, true);
+                return;
+            }
+        };
+        let spec = StartSpec {
+            target,
+            format: Format::get("mkv"),
+            quality: 1,
+            fps,
+            countdown: args.countdown.unwrap_or(0),
+            duration: args.duration_secs,
+            out_size,
+            stream: Some(stream),
+        };
+        self.launch_spec(spec);
+    }
+
+    fn toggle_live(&mut self) {
+        if self.rec_live && matches!(self.phase, RecPhase::Starting | RecPhase::Recording) {
+            self.stop_recording();
+        } else if self.phase == RecPhase::Idle && self.countdown.is_none() {
+            self.start_stream(BangArgs::default());
+        }
     }
 
     fn stop_recording(&mut self) {
@@ -808,29 +1022,92 @@ impl App {
             return;
         };
         let result = rec.try_take_finished();
+        let was_live = self.rec_live;
         self.phase = RecPhase::Idle;
         self.paused = false;
+        self.rec_live = false;
+        self.rec_limit = None;
         self.tray.set_recording(false);
         self.hide_bar();
         self.invalidate();
         match result {
             Some(Ok(take)) => {
-                let fmt = Format::get(&self.settings.format);
-                if self.export.is_some() {
-                    self.pending.push_back((take, fmt));
-                    self.set_notice("Recording finished. It will be exported next.", false);
+                if take.streamed {
+                    self.finish_stream(take);
                 } else {
-                    self.start_export(take, fmt);
+                    let fmt = self.rec_format;
+                    if self.export.is_some() {
+                        self.pending.push_back((take, fmt));
+                        self.set_notice("Recording finished. It will be exported next.", false);
+                    } else {
+                        self.start_export(take, fmt);
+                    }
                 }
             }
             Some(Err(e)) => {
                 if !self.quit_requested {
-                    self.tray.say("Recording failed", &e);
-                    self.set_notice(format!("Recording failed: {e}"), true);
+                    if was_live {
+                        self.tray.say("Stream failed", &e);
+                        self.set_notice(e, true);
+                    } else {
+                        self.tray.say("Recording failed", &e);
+                        self.set_notice(format!("Recording failed: {e}"), true);
+                    }
                 }
             }
             None => {
                 self.set_notice("The recorder ended unexpectedly.", true);
+            }
+        }
+    }
+
+    fn finish_stream(&mut self, take: Take) {
+        let mut saved: Option<PathBuf> = None;
+        if let Some(target) = &take.local_target {
+            if !take.master.as_os_str().is_empty() && take.master.exists() {
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let moved = fs::rename(&take.master, target).is_ok() || {
+                    let ok = fs::copy(&take.master, target).is_ok();
+                    if ok {
+                        let _ = fs::remove_file(&take.master);
+                    }
+                    ok
+                };
+                if moved {
+                    if self.settings.copy_when_done {
+                        put_file_on_clipboard(self.hwnd, target);
+                    }
+                    self.add_recent(target.clone());
+                    saved = Some(target.clone());
+                } else {
+                    Log::write(format!(
+                        "Could not move the stream copy to {}",
+                        target.display()
+                    ));
+                }
+            }
+        }
+        let text = match &saved {
+            Some(p) => {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if self.settings.copy_when_done {
+                    format!("Stream ended. Saved {name} and copied it to the clipboard.")
+                } else {
+                    format!("Stream ended. Saved {name}.")
+                }
+            }
+            None => "Stream ended.".to_string(),
+        };
+        self.tray.say("Live stream ended", &text);
+        self.set_notice(text, false);
+        if !self.quit_requested {
+            if let Some((take, fmt)) = self.pending.pop_front() {
+                self.start_export(take, fmt);
             }
         }
     }
@@ -1060,12 +1337,14 @@ impl App {
 
     // ----------------------------------------------------------------- countdown
 
-    fn start_countdown(&mut self, duration: u32, _target: CaptureTarget, _label: String) {
+    fn start_countdown(&mut self, duration: u32) {
         if self.countdown_win.is_none() {
             match FloatWindow::new(self.hwnd, false) {
                 Ok(w) => self.countdown_win = Some(w),
                 Err(_) => {
-                    self.start_recording_now(_target, _label);
+                    if let Some(spec) = self.pending_start.take() {
+                        self.start_with_spec(spec);
+                    }
                     return;
                 }
             }
@@ -1094,6 +1373,7 @@ impl App {
 
     fn cancel_countdown(&mut self) {
         self.countdown = None;
+        self.pending_start = None;
         if let Some(w) = &self.countdown_win {
             w.hide();
         }
@@ -1168,14 +1448,9 @@ impl App {
             if let Some(w) = &self.countdown_win {
                 w.hide();
             }
-            let (target, label) = match self.resolve(&self.source) {
-                Ok((t, l, _)) => (t, l),
-                Err(e) => {
-                    self.set_notice(e, true);
-                    return;
-                }
-            };
-            self.start_recording_now(target, label);
+            if let Some(spec) = self.pending_start.take() {
+                self.start_with_spec(spec);
+            }
         }
     }
 
@@ -1245,7 +1520,10 @@ impl App {
                 .map(|r| r.elapsed().as_secs())
                 .unwrap_or(0);
             let (dot, caption) = match self.phase {
+                RecPhase::Starting if self.rec_live => (YELLOW, "Going live"),
                 RecPhase::Starting => (YELLOW, "Starting"),
+                RecPhase::Recording if self.rec_live && self.paused => (YELLOW, "LIVE - paused"),
+                RecPhase::Recording if self.rec_live => (ACCENT, "LIVE"),
                 RecPhase::Recording if self.paused => (YELLOW, "Paused"),
                 RecPhase::Recording => (ACCENT, "Recording"),
                 RecPhase::Stopping => (MUTED, "Finishing"),
@@ -1408,6 +1686,8 @@ impl App {
 
         let rec_label = if self.countdown.is_some() {
             "Cancel countdown"
+        } else if self.rec_live && matches!(self.phase, RecPhase::Starting | RecPhase::Recording) {
+            "Stop streaming"
         } else if matches!(self.phase, RecPhase::Starting | RecPhase::Recording) {
             "Stop recording"
         } else {
@@ -1421,6 +1701,24 @@ impl App {
                 let _ = tx_rec.send(AppEvent::ToggleRecord);
             },
         ));
+        let (live_label, live_enabled) =
+            if self.rec_live && matches!(self.phase, RecPhase::Starting | RecPhase::Recording) {
+                ("End live stream".to_string(), true)
+            } else if self.phase == RecPhase::Idle && self.countdown.is_none() {
+                (
+                    format!(
+                        "Go live ({})",
+                        presets::service_label(&self.settings.stream_service)
+                    ),
+                    true,
+                )
+            } else {
+                ("Go live".to_string(), false)
+            };
+        let tx_live = tx.clone();
+        items.push(TrayItem::action(live_label, live_enabled, move || {
+            let _ = tx_live.send(AppEvent::GoLive);
+        }));
         let tx_pause = tx.clone();
         items.push(TrayItem::check(
             "Pause recording",
@@ -1633,6 +1931,430 @@ impl App {
         self.tray.show_menu(items);
     }
 
+    // ----------------------------------------------------------------- command palette and bangs
+
+    fn open_palette(&mut self) {
+        if let Some(h) = self.palette_hwnd.take() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    h,
+                    WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+            return;
+        }
+        if self.picker_open {
+            return;
+        }
+        match palette::open_palette(
+            self.hwnd,
+            &self.monitors,
+            self.scale,
+            self.palette_items(),
+            self.presets.clone(),
+            self.tx.clone(),
+        ) {
+            Ok(h) => self.palette_hwnd = Some(h),
+            Err(e) => self.set_notice(format!("Could not open the command palette: {e}"), true),
+        }
+    }
+
+    fn palette_items(&self) -> Vec<PaletteItem> {
+        let mut v = Vec::new();
+        let (title, detail) = self.source_summary();
+        let busy = self.phase != RecPhase::Idle;
+        let rec_title = if self.rec_live && busy {
+            "Stop streaming"
+        } else if busy {
+            "Stop recording"
+        } else {
+            "Start recording"
+        };
+        v.push(PaletteItem::new(
+            rec_title,
+            format!("{title}  ·  {detail}"),
+            "Record",
+            "rec record start stop capture",
+            PaletteAction::ToggleRecord,
+        ));
+        v.push(PaletteItem::new(
+            if self.rec_live && busy {
+                "End live stream"
+            } else {
+                "Go live"
+            },
+            format!(
+                "{} · {} kbps",
+                presets::service_label(&self.settings.stream_service),
+                self.settings.stream_bitrate
+            ),
+            "Live",
+            "live stream broadcast twitch kick rumble",
+            PaletteAction::GoLive,
+        ));
+        if busy {
+            v.push(PaletteItem::new(
+                if self.paused { "Resume" } else { "Pause" },
+                "Pause or resume the current capture",
+                "Record",
+                "pause resume",
+                PaletteAction::TogglePause,
+            ));
+        }
+        v.push(PaletteItem::new(
+            "Screenshot current source",
+            format!("Save a PNG of {title} and copy it to the clipboard"),
+            "Capture",
+            "screenshot capture image png snap",
+            PaletteAction::ScreenshotCurrent,
+        ));
+        v.push(PaletteItem::new(
+            "Screenshot an area",
+            "Drag an area, save a PNG and copy it to the clipboard",
+            "Capture",
+            "screenshot area region png snap",
+            PaletteAction::ScreenshotArea,
+        ));
+        v.push(PaletteItem::new(
+            "Record an area",
+            "Pick an area of the screen to record",
+            "Source",
+            "area region pick select",
+            PaletteAction::PickArea,
+        ));
+        v.push(PaletteItem::new(
+            "Use all screens",
+            "Capture every monitor together",
+            "Source",
+            "source fullscreen all screens full",
+            PaletteAction::SetSource(Source::AllScreens),
+        ));
+        for m in &self.monitors {
+            v.push(PaletteItem::new(
+                format!("Use Monitor {}", m.number),
+                format!("{} × {}", m.bounds.width(), m.bounds.height()),
+                "Source",
+                "monitor display screen",
+                PaletteAction::SetSource(Source::Monitor {
+                    handle: m.handle,
+                    number: m.number,
+                }),
+            ));
+        }
+        let onoff = |b: bool| if b { "On" } else { "Off" };
+        v.push(PaletteItem::new(
+            format!("Cursor: {}", onoff(self.settings.cursor)),
+            "Toggle the mouse cursor in recordings",
+            "Settings",
+            "cursor mouse pointer",
+            PaletteAction::ToggleBool(BoolSetting::Cursor),
+        ));
+        v.push(PaletteItem::new(
+            format!("PC sound: {}", onoff(self.settings.system_sound)),
+            "Toggle recording what your PC plays",
+            "Settings",
+            "pc sound audio system speakers",
+            PaletteAction::ToggleBool(BoolSetting::SystemSound),
+        ));
+        v.push(PaletteItem::new(
+            format!("Microphone: {}", onoff(self.settings.microphone)),
+            "Toggle recording your microphone",
+            "Settings",
+            "microphone mic voice",
+            PaletteAction::ToggleBool(BoolSetting::Microphone),
+        ));
+        v.push(PaletteItem::new(
+            format!("Copy when done: {}", onoff(self.settings.copy_when_done)),
+            "Put finished files on the clipboard",
+            "Settings",
+            "copy clipboard paste",
+            PaletteAction::ToggleBool(BoolSetting::CopyWhenDone),
+        ));
+        for f in Format::ALL {
+            v.push(PaletteItem::new(
+                format!("Format: {}", f.name),
+                f.hint,
+                "Output",
+                format!("format save as {}", f.id),
+                PaletteAction::SetFormat(f.id.to_string()),
+            ));
+        }
+        for &rate in Settings::RATES {
+            v.push(PaletteItem::new(
+                format!("Frame rate: {rate} fps"),
+                "Set recording frame rate",
+                "Output",
+                "fps frame rate speed",
+                PaletteAction::SetFps(rate),
+            ));
+        }
+        for (i, q) in ["Small", "Balanced", "High"].iter().enumerate() {
+            v.push(PaletteItem::new(
+                format!("Quality: {q}"),
+                "Set recording quality",
+                "Output",
+                "quality bitrate size",
+                PaletteAction::SetQuality(i),
+            ));
+        }
+        for &c in Settings::COUNTDOWNS {
+            let label = if c == 0 {
+                "Off".to_string()
+            } else {
+                format!("{c} s")
+            };
+            v.push(PaletteItem::new(
+                format!("Countdown: {label}"),
+                "Wait before recording starts",
+                "Output",
+                "countdown timer delay",
+                PaletteAction::SetCountdown(c),
+            ));
+        }
+        v.push(PaletteItem::new(
+            format!(
+                "Stream service: {} (cycle)",
+                presets::service_label(&self.settings.stream_service)
+            ),
+            "Twitch, Kick, Rumble or custom server URL",
+            "Live",
+            "stream service twitch kick rumble url",
+            PaletteAction::CycleStreamService,
+        ));
+        v.push(PaletteItem::new(
+            format!(
+                "Stream bitrate: {} kbps (cycle)",
+                self.settings.stream_bitrate
+            ),
+            "Video bitrate for live streams",
+            "Live",
+            "stream bitrate quality live",
+            PaletteAction::CycleStreamBitrate,
+        ));
+        let res = if self.settings.stream_width > 0 {
+            format!(
+                "{} × {}",
+                self.settings.stream_width, self.settings.stream_height
+            )
+        } else {
+            "Source".to_string()
+        };
+        v.push(PaletteItem::new(
+            format!("Stream resolution: {res} (cycle)"),
+            "Optional downscale for live streams",
+            "Live",
+            "stream resolution size scale",
+            PaletteAction::CycleStreamResolution,
+        ));
+        v.push(PaletteItem::new(
+            format!(
+                "Save local copy while streaming: {}",
+                onoff(self.settings.stream_copy_local)
+            ),
+            "Also write an MKV file while live",
+            "Live",
+            "stream local copy record file",
+            PaletteAction::ToggleStreamLocal,
+        ));
+        let key_state = if self.settings.stream_key_enc.is_empty() {
+            "not set"
+        } else {
+            "saved"
+        };
+        v.push(PaletteItem::new(
+            format!("Stream key: {key_state}"),
+            "Type !key <your stream key> to store it securely",
+            "Live",
+            "stream key secret token",
+            PaletteAction::Noop,
+        ));
+        v.push(PaletteItem::new(
+            "Open recordings folder",
+            self.settings.folder.clone(),
+            "Files",
+            "folder open explorer videos",
+            PaletteAction::OpenFolder,
+        ));
+        v.push(PaletteItem::new(
+            "Open Taketwo window",
+            "Show the main window",
+            "App",
+            "show window main",
+            PaletteAction::ShowMain,
+        ));
+        v.push(PaletteItem::new(
+            "Check for updates",
+            "Look for a newer release on GitHub",
+            "App",
+            "update upgrade version",
+            PaletteAction::CheckUpdates,
+        ));
+        v.push(PaletteItem::new(
+            "Quit Taketwo",
+            "Close the app completely",
+            "App",
+            "quit exit close",
+            PaletteAction::Quit,
+        ));
+        v
+    }
+
+    fn on_palette_action(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::ToggleRecord => self.toggle_record(),
+            PaletteAction::TogglePause => self.toggle_pause(),
+            PaletteAction::GoLive => self.toggle_live(),
+            PaletteAction::ScreenshotCurrent => self.screenshot_current(),
+            PaletteAction::ScreenshotArea => self.open_picker(AreaMode::Screenshot),
+            PaletteAction::PickArea => self.open_picker(AreaMode::Record),
+            PaletteAction::SetSource(s) => self.set_source(s),
+            PaletteAction::SetFormat(id) => self.handle_event(AppEvent::SetFormat(id)),
+            PaletteAction::SetFps(r) => self.handle_event(AppEvent::SetFps(r)),
+            PaletteAction::SetQuality(q) => self.handle_event(AppEvent::SetQuality(q)),
+            PaletteAction::SetCountdown(c) => self.handle_event(AppEvent::SetCountdown(c)),
+            PaletteAction::ToggleBool(b) => self.toggle_bool(b),
+            PaletteAction::CycleStreamService => self.cycle_stream_service(),
+            PaletteAction::CycleStreamBitrate => self.cycle_stream_bitrate(),
+            PaletteAction::CycleStreamResolution => self.cycle_stream_resolution(),
+            PaletteAction::ToggleStreamLocal => {
+                self.settings.stream_copy_local = !self.settings.stream_copy_local;
+                self.settings.save();
+                self.set_notice(
+                    format!(
+                        "Save local copy while streaming: {}",
+                        if self.settings.stream_copy_local {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                    ),
+                    false,
+                );
+            }
+            PaletteAction::OpenFolder => self.open_folder(),
+            PaletteAction::CheckUpdates => self.spawn_check_updates_now(),
+            PaletteAction::ShowMain => self.show_main(),
+            PaletteAction::Quit => self.request_quit(),
+            PaletteAction::RunBang(s) => self.run_bang(&s),
+            PaletteAction::Noop => {}
+        }
+    }
+
+    fn cycle_stream_service(&mut self) {
+        let cur = presets::SERVICES
+            .iter()
+            .position(|s| *s == self.settings.stream_service)
+            .unwrap_or(0);
+        let next = presets::SERVICES[(cur + 1) % presets::SERVICES.len()];
+        self.settings.stream_service = next.to_string();
+        self.settings.save();
+        let extra = if next == "rumble" || next == "custom" {
+            " Set the ingest URL with !url rtmp://..."
+        } else {
+            ""
+        };
+        self.set_notice(
+            format!("Stream service: {}.{extra}", presets::service_label(next)),
+            false,
+        );
+    }
+
+    fn cycle_stream_bitrate(&mut self) {
+        const RATES: &[u32] = &[2500, 4000, 6000, 8000, 12000, 16000, 20000, 30000];
+        let cur = self.settings.stream_bitrate;
+        let next = RATES.iter().copied().find(|&r| r > cur).unwrap_or(RATES[0]);
+        self.settings.stream_bitrate = next;
+        self.settings.save();
+        self.set_notice(format!("Stream bitrate: {next} kbps"), false);
+    }
+
+    fn cycle_stream_resolution(&mut self) {
+        const SIZES: &[(u32, u32)] = &[
+            (0, 0),
+            (1920, 1080),
+            (2560, 1440),
+            (1280, 720),
+            (3840, 2160),
+        ];
+        let cur = (self.settings.stream_width, self.settings.stream_height);
+        let idx = SIZES.iter().position(|&s| s == cur).unwrap_or(0);
+        let (w, h) = SIZES[(idx + 1) % SIZES.len()];
+        self.settings.stream_width = w;
+        self.settings.stream_height = h;
+        self.settings.save();
+        if w == 0 {
+            self.set_notice("Stream resolution: Source", false);
+        } else {
+            self.set_notice(format!("Stream resolution: {w} × {h}"), false);
+        }
+    }
+
+    fn run_bang(&mut self, input: &str) {
+        match presets::parse_bang(input, &self.presets) {
+            Err(e) => self.set_notice(e, true),
+            Ok(BangCommand::Record(args)) => self.start_bang_record(args),
+            Ok(BangCommand::Live(args)) => self.start_stream(args),
+            Ok(BangCommand::Save { name, preset, kind }) => {
+                let p = preset.unwrap_or_else(|| {
+                    let mut a = BangArgs::default();
+                    a.fps = Some(self.settings.fps);
+                    if kind == "live" {
+                        a.bitrate_kbps = Some(self.settings.stream_bitrate);
+                        a.service = Some(self.settings.stream_service.clone());
+                        if self.settings.stream_width > 0 {
+                            a.width = Some(self.settings.stream_width);
+                            a.height = Some(self.settings.stream_height);
+                        }
+                    } else {
+                        a.format = Some(self.settings.format.clone());
+                        a.quality = Some(self.settings.quality);
+                        a.countdown = Some(self.settings.countdown);
+                    }
+                    a.to_preset(&name, kind == "live")
+                });
+                presets::upsert_preset(&mut self.presets, p);
+                match presets::save_presets(&presets_file(), &self.presets) {
+                    Ok(()) => self.set_notice(format!("Saved preset {name}."), false),
+                    Err(e) => self.set_notice(format!("Could not save presets: {e}"), true),
+                }
+            }
+            Ok(BangCommand::SetKey(k)) => match secret::protect(k.trim()) {
+                Some(enc) => {
+                    self.settings.stream_key_enc = enc;
+                    self.settings.save();
+                    self.set_notice("Stream key saved securely for this Windows user.", false);
+                }
+                None => self.set_notice("Could not save the stream key.", true),
+            },
+            Ok(BangCommand::SetUrl(u)) => {
+                let service = if u.to_ascii_lowercase().contains("rumble") {
+                    "rumble"
+                } else {
+                    "custom"
+                };
+                self.settings.stream_url = u.clone();
+                self.settings.stream_service = service.to_string();
+                self.settings.save();
+                self.set_notice(format!("Stream server URL set to {u}."), false);
+            }
+            Ok(BangCommand::SetService(s)) => {
+                self.settings.stream_service = s.clone();
+                self.settings.save();
+                self.set_notice(
+                    format!("Stream service: {}", presets::service_label(&s)),
+                    false,
+                );
+            }
+            Ok(BangCommand::SetBitrate(b)) => {
+                self.settings.stream_bitrate = b;
+                self.settings.save();
+                self.set_notice(format!("Stream bitrate set to {b} kbps."), false);
+            }
+        }
+    }
+
     // ----------------------------------------------------------------- events
 
     fn handle_event(&mut self, ev: AppEvent) {
@@ -1640,6 +2362,14 @@ impl App {
             AppEvent::ShowMain => self.show_main(),
             AppEvent::ToggleRecord => self.toggle_record(),
             AppEvent::TogglePause => self.toggle_pause(),
+            AppEvent::GoLive => self.toggle_live(),
+            AppEvent::PaletteAction(action) => {
+                self.palette_hwnd = None;
+                self.on_palette_action(action);
+            }
+            AppEvent::PaletteDismissed => {
+                self.palette_hwnd = None;
+            }
             AppEvent::Quit => self.request_quit(),
             AppEvent::SetSource(s) => self.set_source(s),
             AppEvent::RecordArea => self.open_picker(AreaMode::Record),
@@ -1828,6 +2558,7 @@ impl App {
             HOTKEY_PAUSE => self.toggle_pause(),
             HOTKEY_AREA => self.open_picker(AreaMode::Record),
             HOTKEY_SHOT => self.open_picker(AreaMode::Screenshot),
+            HOTKEY_PALETTE => self.open_palette(),
             _ => {}
         }
     }
@@ -1917,6 +2648,7 @@ impl App {
             }
             Act::ToggleRecord => self.toggle_record(),
             Act::TogglePause => self.toggle_pause(),
+            Act::GoLive => self.toggle_live(),
             Act::ScreenshotCurrent => self.screenshot_current(),
             Act::PopupMic => self.open_mic_picker(),
             Act::ToggleBool(b) => self.toggle_bool(b),
@@ -2026,14 +2758,24 @@ impl App {
         }
         let mut need_main = false;
         if self.phase == RecPhase::Recording {
+            let mut auto_stop = false;
             if let Some(rec) = &self.rec {
                 let peak = rec.take_peak();
                 self.peak = peak.max(self.peak * 0.86);
-                let secs = rec.elapsed().as_secs();
+                let elapsed = rec.elapsed();
+                let secs = elapsed.as_secs();
                 if secs != self.last_sec {
                     self.last_sec = secs;
                     need_main = true;
                 }
+                if let Some(limit) = self.rec_limit {
+                    if elapsed >= Duration::from_secs(limit as u64) {
+                        auto_stop = true;
+                    }
+                }
+            }
+            if auto_stop {
+                self.stop_recording();
             }
             self.update_bar();
         } else if self.phase == RecPhase::Stopping {
@@ -2129,7 +2871,13 @@ impl App {
                     .as_ref()
                     .map(|r| r.elapsed().as_secs())
                     .unwrap_or(0);
-                if self.paused {
+                if self.rec_live {
+                    if self.paused {
+                        (format!("LIVE paused  {}", fmt_time(t)), YELLOW)
+                    } else {
+                        (format!("LIVE  {}", fmt_time(t)), ACCENT)
+                    }
+                } else if self.paused {
                     (format!("Paused  {}", fmt_time(t)), YELLOW)
                 } else {
                     (format!("Recording  {}", fmt_time(t)), ACCENT)
@@ -2260,11 +3008,14 @@ impl App {
                 .as_ref()
                 .map(|r| r.elapsed().as_secs())
                 .unwrap_or(0);
-            let txt = format!(
-                "{}  ·  {}",
-                fmt_time(t),
-                if self.paused { "Paused" } else { "Recording" }
-            );
+            let mode = if self.rec_live {
+                if self.paused { "LIVE paused" } else { "LIVE" }
+            } else if self.paused {
+                "Paused"
+            } else {
+                "Recording"
+            };
+            let txt = format!("{}  ·  {}", fmt_time(t), mode);
             d.ui.text(
                 &txt,
                 rx + rw - 22.0,
@@ -2293,8 +3044,22 @@ impl App {
                     ("Start recording".to_string(), !self.picker_open)
                 }
             }
-            RecPhase::Starting => ("Starting… (click to cancel)".to_string(), true),
-            RecPhase::Recording => ("Stop recording".to_string(), true),
+            RecPhase::Starting => (
+                if self.rec_live {
+                    "Going live… (click to cancel)".to_string()
+                } else {
+                    "Starting… (click to cancel)".to_string()
+                },
+                true,
+            ),
+            RecPhase::Recording => (
+                if self.rec_live {
+                    "Stop streaming".to_string()
+                } else {
+                    "Stop recording".to_string()
+                },
+                true,
+            ),
             RecPhase::Stopping => ("Saving…".to_string(), false),
         };
         d.btn(
@@ -2311,17 +3076,35 @@ impl App {
         d.button(
             rx + 22.0,
             ry + 94.0,
-            196.0,
+            124.0,
             38.0,
             if self.paused { "Resume" } else { "Pause" },
             BtnStyle::Secondary,
             Act::TogglePause,
             self.phase == RecPhase::Recording,
         );
+        let live_active =
+            self.rec_live && matches!(self.phase, RecPhase::Starting | RecPhase::Recording);
+        let live_enabled =
+            live_active || (self.phase == RecPhase::Idle && self.countdown.is_none());
         d.button(
-            rx + 230.0,
+            rx + 156.0,
             ry + 94.0,
-            196.0,
+            124.0,
+            38.0,
+            if live_active { "End live" } else { "Go live" },
+            if live_active {
+                BtnStyle::Active
+            } else {
+                BtnStyle::Secondary
+            },
+            Act::GoLive,
+            live_enabled,
+        );
+        d.button(
+            rx + 290.0,
+            ry + 94.0,
+            136.0,
             38.0,
             "Screenshot",
             BtnStyle::Secondary,

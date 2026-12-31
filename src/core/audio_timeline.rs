@@ -5,7 +5,9 @@ use super::mkv_writer::SAMPLE_RATE;
 
 const RATE: i64 = SAMPLE_RATE as i64;
 const TOLERANCE: i64 = RATE * 80 / 1000;
-const CAPACITY: usize = (SAMPLE_RATE as usize) * 20;
+// Four seconds is plenty to cover the 300 ms audio lead plus scheduling jitter while
+// keeping the ring buffer small (about 1.5 MB instead of 7.7 MB).
+const CAPACITY: usize = (SAMPLE_RATE as usize) * 4;
 
 /// Represents a single audio input stream feeding into an [`AudioTimeline`].
 pub struct AudioSource {

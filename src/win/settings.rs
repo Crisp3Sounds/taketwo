@@ -25,6 +25,18 @@ pub struct Settings {
     /// Seconds to wait before a recording starts (0, 3 or 5).
     pub countdown: u32,
     pub folder: String,
+    /// Live streaming settings. "twitch", "kick", "rumble" or "custom".
+    pub stream_service: String,
+    /// Ingest server used for Rumble and custom services, e.g. rtmp://server/app.
+    pub stream_url: String,
+    pub stream_bitrate: u32,
+    /// 0 x 0 means stream at the source resolution.
+    pub stream_width: u32,
+    pub stream_height: u32,
+    /// Stream key encrypted with Windows DPAPI (hex).
+    pub stream_key_enc: String,
+    /// Keep a local MKV copy while streaming.
+    pub stream_copy_local: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +58,13 @@ impl Default for Settings {
                 .join("Taketwo")
                 .to_string_lossy()
                 .into_owned(),
+            stream_service: "twitch".to_string(),
+            stream_url: String::new(),
+            stream_bitrate: 6000,
+            stream_width: 0,
+            stream_height: 0,
+            stream_key_enc: String::new(),
+            stream_copy_local: true,
         }
     }
 }
@@ -98,6 +117,19 @@ impl Settings {
         }
         if !Self::COUNTDOWNS.contains(&s.countdown) {
             s.countdown = 0;
+        }
+        if !["twitch", "kick", "rumble", "custom"].contains(&s.stream_service.as_str()) {
+            s.stream_service = "twitch".to_string();
+        }
+        s.stream_bitrate = s.stream_bitrate.clamp(300, 60_000);
+        let valid_dims = (s.stream_width == 0 && s.stream_height == 0)
+            || ((320..=7680).contains(&s.stream_width) && (180..=4320).contains(&s.stream_height));
+        if !valid_dims {
+            s.stream_width = 0;
+            s.stream_height = 0;
+        } else {
+            s.stream_width &= !1;
+            s.stream_height &= !1;
         }
         s
     }

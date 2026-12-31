@@ -35,6 +35,14 @@ const BASIC_NOTE: &str =
     "This PC used basic capture, so anything covering the window was recorded too.";
 
 #[derive(Debug, Clone)]
+pub struct StreamConfig {
+    pub url: String,
+    pub bitrate_kbps: u32,
+    /// Final local path for a copy saved while streaming (None = stream only).
+    pub save_local_to: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
 pub struct RecordOptions {
     pub target: CaptureTarget,
     pub cursor: bool,
@@ -43,14 +51,22 @@ pub struct RecordOptions {
     pub microphone_id: Option<String>,
     pub fps: i32,
     pub quality: usize,
+    /// Overrides the encoded frame size (letterboxed capture), used by presets and streaming.
+    pub out_size: Option<(u32, u32)>,
+    /// When set, the capture is sent live to an RTMP(S) server instead of recording a master file.
+    pub stream: Option<StreamConfig>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Take {
+    /// Master `.nut` for recordings; temporary `.mkv` for a local copy made while streaming.
     pub master: PathBuf,
     pub has_audio: bool,
     pub seconds: f64,
     pub warning: Option<String>,
+    pub streamed: bool,
+    /// Destination for the local copy of a stream (already final, no export needed).
+    pub local_target: Option<PathBuf>,
 }
 
 struct Stopwatch {
@@ -309,13 +325,17 @@ fn run_recorder(
             open_grabber(&options.target, options.cursor, options.fps)?
         };
 
-        let w = grabber.width() & !1;
-        let h = grabber.height() & !1;
+        let mut w = grabber.width() & !1;
+        let mut h = grabber.height() & !1;
+        if let Some((ow, oh)) = options.out_size {
+            w = (ow as i32) & !1;
+            h = (oh as i32) & !1;
+        }
         if w < 2 || h < 2 {
             return Err("That window is too small to record.".to_string());
         }
 
-        let encoder = if w > 4096 || h > 4096 || w < 256 || h < 256 {
+        let encoder = if w > 4096 || h > 4096 || w < 256 || h < 256 || options.stream.is_some() {
             "libx264".to_string()
         } else {
             hardware.clone()
@@ -363,6 +383,9 @@ fn run_recorder(
                 paused.store(false, Ordering::Relaxed);
             }
             Err(AttemptError::Encoder(msg)) => {
+                if let Some(rest) = msg.strip_prefix("Stream failed: ") {
+                    return Err(format!("Stream failed: {rest}"));
+                }
                 return Err(format!("The video encoder stopped: {msg}"));
             }
             Err(AttemptError::Other(msg)) => return Err(msg),
@@ -385,7 +408,17 @@ fn record_once(
     started_tx: &mpsc::Sender<Result<(), String>>,
 ) -> Result<Take, AttemptError> {
     let _ = fs::create_dir_all(session_dir());
-    let master = session_dir().join(format!("{}.nut", format_session_stamp()));
+    let stamp = format_session_stamp();
+    let master: Option<PathBuf> = if options.stream.is_none() {
+        Some(session_dir().join(format!("{stamp}.nut")))
+    } else {
+        None
+    };
+    let live_local_name: Option<String> = options.stream.as_ref().and_then(|s| {
+        s.save_local_to
+            .as_ref()
+            .map(|_| format!("live-{stamp}.mkv"))
+    });
     let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
     let pipe_name = format!(
         r"\\.\pipe\taketwo-{}-{}-{}",
@@ -396,10 +429,13 @@ fn record_once(
 
     let timeline = Arc::new(AudioTimeline::new());
     let size = w * h * 3 / 2;
-    let max_buffers = (300_000_000usize / size.max(1)).clamp(3, 12);
+    // Frame buffers dominate recording memory: at 3440x1440 one NV12 frame is ~7 MB.
+    // Keep the pipeline buffered to about 24 MB total; if the encoder falls behind we
+    // drop frames rather than growing memory.
+    let max_buffers = (24_000_000usize / size.max(1)).clamp(3, 6);
     let has_sound = options.system_sound || options.microphone;
 
-    let out_buf_size = ((size * 2).clamp(1 << 20, 64 << 20)) as u32;
+    let out_buf_size = (size.clamp(1 << 20, 8 << 20)) as u32;
     let pipe_w = to_wide(&pipe_name);
     let pipe_handle: HANDLE = unsafe {
         CreateNamedPipeW(
@@ -419,14 +455,36 @@ fn record_once(
         ));
     }
 
-    let ff_args = FfmpegArgs::record(
-        &pipe_name,
-        &master.to_string_lossy(),
-        encoder,
-        options.quality,
-        options.fps,
-        has_sound,
-    );
+    let ff_args = if let Some(stream) = &options.stream {
+        FfmpegArgs::stream(
+            &pipe_name,
+            &stream.url,
+            stream.bitrate_kbps,
+            options.fps,
+            has_sound,
+            live_local_name.as_deref(),
+        )
+    } else {
+        FfmpegArgs::record(
+            &pipe_name,
+            &master
+                .as_ref()
+                .map(|m| m.to_string_lossy())
+                .unwrap_or_default(),
+            encoder,
+            options.quality,
+            options.fps,
+            has_sound,
+        )
+    };
+    let streaming = options.stream.is_some();
+    let fail_message = |why: String| {
+        if streaming {
+            AttemptError::Encoder(format!("Stream failed: {why}"))
+        } else {
+            AttemptError::Encoder(why)
+        }
+    };
     let mut ff = match Ffmpeg::start(&ff_args, false) {
         Ok(c) => c,
         Err(e) => {
@@ -486,8 +544,10 @@ fn record_once(
         let _ = ff.wait();
         let err_str = errors_thread.join().unwrap_or_default();
         let why = Ffmpeg::last_line(&err_str).unwrap_or_else(|| "the encoder quit".to_string());
-        let _ = fs::remove_file(&master);
-        return Err(AttemptError::Encoder(why));
+        if let Some(m) = &master {
+            let _ = fs::remove_file(m);
+        }
+        return Err(fail_message(why));
     }
 
     // Wrap pipe handle in a std::fs::File for safe buffered/stream writing + RAII close
@@ -537,7 +597,9 @@ fn record_once(
             drop(pipe_file);
             let _ = ff.kill();
             let _ = ff.wait();
-            let _ = fs::remove_file(&master);
+            if let Some(m) = &master {
+                let _ = fs::remove_file(m);
+            }
             return Err(AttemptError::Other("Nothing was recorded.".to_string()));
         }
         if patience.elapsed().as_secs_f64() > 3.0 {
@@ -545,7 +607,9 @@ fn record_once(
             drop(pipe_file);
             let _ = ff.kill();
             let _ = ff.wait();
-            let _ = fs::remove_file(&master);
+            if let Some(m) = &master {
+                let _ = fs::remove_file(m);
+            }
             return Err(AttemptError::Other(
                 "That window isn't showing anything to record. Open it on screen and try again."
                     .to_string(),
@@ -783,24 +847,72 @@ fn record_once(
     if io_error || exit_code != Some(0) {
         let why = Ffmpeg::last_line(&err_output).unwrap_or_else(|| "the encoder quit".to_string());
         let secs = total_ms / 1000.0;
+        if streaming {
+            Log::write(format!("Stream {w}x{h} stopped after {secs:.1}s: {why}"));
+            if let Some(name) = &live_local_name {
+                let _ = fs::remove_file(session_dir().join(name));
+            }
+            return Err(AttemptError::Encoder(format!("Stream failed: {why}")));
+        }
         Log::write(format!("{encoder} {w}x{h} stopped after {secs:.1}s: {why}"));
         if secs >= 5.0 {
-            if let Ok(meta) = fs::metadata(&master) {
-                if meta.len() > 20_000 {
-                    let trimmed = why.trim_end_matches('.');
-                    return Ok(Take {
-                        master,
-                        has_audio: has_sound,
-                        seconds: secs,
-                        warning: Some(format!(
-                            "Recording stopped early ({trimmed}). Everything up to then was kept."
-                        )),
-                    });
+            if let Some(m) = &master {
+                if let Ok(meta) = fs::metadata(m) {
+                    if meta.len() > 20_000 {
+                        let trimmed = why.trim_end_matches('.');
+                        return Ok(Take {
+                            master: m.clone(),
+                            has_audio: has_sound,
+                            seconds: secs,
+                            warning: Some(format!(
+                                "Recording stopped early ({trimmed}). Everything up to then was kept."
+                            )),
+                            streamed: false,
+                            local_target: None,
+                        });
+                    }
                 }
             }
         }
-        let _ = fs::remove_file(&master);
+        if let Some(m) = &master {
+            let _ = fs::remove_file(m);
+        }
         return Err(AttemptError::Encoder(why));
+    }
+
+    if ended {
+        *note = Some("The window was closed, so recording stopped there.".to_string());
+    } else if tick > options.fps as i64 && late > tick / 10 && note.is_none() {
+        let kept = options.fps as i64 * (tick - late) / tick;
+        *note = Some(format!(
+            "Your PC kept up with about {} of {} fps. Try a lower frame rate, or record one window or monitor.",
+            kept, options.fps
+        ));
+    }
+
+    if let Some(stream) = &options.stream {
+        Log::write(format!(
+            "Streamed {}x{}, {} fps, {} kbps: {:.1}s, {} new pictures, {} of {} late",
+            w,
+            h,
+            options.fps,
+            stream.bitrate_kbps,
+            total_ms / 1000.0,
+            pictures,
+            late,
+            tick
+        ));
+        let local_master = live_local_name
+            .map(|name| session_dir().join(name))
+            .unwrap_or_default();
+        return Ok(Take {
+            master: local_master,
+            has_audio: has_sound,
+            seconds: total_ms / 1000.0,
+            warning: note.clone(),
+            streamed: true,
+            local_target: stream.save_local_to.clone(),
+        });
     }
 
     Log::write(format!(
@@ -816,21 +928,13 @@ fn record_once(
         tick
     ));
 
-    if ended {
-        *note = Some("The window was closed, so recording stopped there.".to_string());
-    } else if tick > options.fps as i64 && late > tick / 10 && note.is_none() {
-        let kept = options.fps as i64 * (tick - late) / tick;
-        *note = Some(format!(
-            "Your PC kept up with about {} of {} fps. Try a lower frame rate, or record one window or monitor.",
-            kept, options.fps
-        ));
-    }
-
     Ok(Take {
-        master,
+        master: master.unwrap_or_default(),
         has_audio: has_sound,
         seconds: total_ms / 1000.0,
         warning: note.clone(),
+        streamed: false,
+        local_target: None,
     })
 }
 

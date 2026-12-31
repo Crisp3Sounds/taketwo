@@ -58,6 +58,48 @@ fn video_exports_drop_audio_when_recording_has_none() {
 }
 
 #[test]
+fn stream_commands_target_rtmp_with_low_latency_cbr() {
+    let plain = FfmpegArgs::stream(
+        "inpipe",
+        "rtmps://live.example/app/key",
+        6000,
+        60,
+        true,
+        None,
+    );
+    assert!(plain.windows(2).any(|w| w[0] == "-f" && w[1] == "flv"));
+    assert!(plain.contains(&"rtmps://live.example/app/key".to_string()));
+    assert!(plain.contains(&"zerolatency".to_string()));
+    assert!(plain.windows(2).any(|w| w[0] == "-b:v" && w[1] == "6000"));
+    assert!(
+        plain
+            .windows(2)
+            .any(|w| w[0] == "-maxrate" && w[1] == "6000")
+    );
+    assert!(plain.windows(2).any(|w| w[0] == "-c:a" && w[1] == "aac"));
+    assert!(plain.contains(&"matroska".to_string()));
+
+    let both = FfmpegArgs::stream(
+        "inpipe",
+        "rtmp://srv/app/key",
+        4000,
+        30,
+        false,
+        Some("live-1.mkv"),
+    );
+    assert!(both.windows(2).any(|w| w[0] == "-f" && w[1] == "tee"));
+    assert!(
+        both.iter()
+            .any(|a| a.contains("[f=flv:onfail=ignore]rtmp://srv/app/key|[f=matroska]live-1.mkv"))
+    );
+    assert!(
+        !both.iter().any(|a| a == "0:a"),
+        "silent stream should not map audio"
+    );
+    assert!(both.windows(2).any(|w| w[0] == "-b:v" && w[1] == "4000"));
+}
+
+#[test]
 fn gif_export_needs_two_passes() {
     let runs = FfmpegArgs::export("m.nut", "o.gif", "gif", false, "palette.png").unwrap();
     assert_eq!(runs.len(), 2);

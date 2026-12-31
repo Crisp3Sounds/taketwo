@@ -4,6 +4,10 @@ A simple, free screen recorder for Windows 10 (2004 or later) and Windows 11, 64
 
 ## Features
 
+- Command palette on `Ctrl+Space` with a blurred backdrop: search every setting and action, or use bangs like `!rec 30s 3440x1440 60fps`, `!save !clip = !rec 30s` and `!live`
+- Built-in presets (`presets.json`): save any recording/live recipe as a reusable `!bang`
+- Auto-stop recordings and streams after a chosen duration
+- Live streaming to Twitch and Kick (RTMPS) or any RTMP(S) ingest (Rumble, custom) via FFmpeg FLV, with stream keys encrypted using Windows DPAPI, optional local MKV copy made from the same encode, bitrate/resolution/FPS controls
 - Record all screens, one monitor, a single window, or an area you drag out
 - Floating recording bar with elapsed time, pause/resume, stop, and live audio levels
 - Optional countdown before recording starts (off, 3 or 5 seconds)
@@ -20,12 +24,40 @@ A simple, free screen recorder for Windows 10 (2004 or later) and Windows 11, 64
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+Space` | Open the command palette (settings, actions, bangs) |
 | `Ctrl+Shift+F7` | Screenshot an area |
 | `Ctrl+Shift+F8` | Pick an area to record |
 | `Ctrl+Shift+F9` | Start or stop recording |
 | `Ctrl+Shift+F10` | Pause or resume |
 
 Closing the window hides Taketwo to the tray; use **Quit Taketwo** in the tray menu to exit.
+
+## Command palette and bangs
+
+Press `Ctrl+Space` to open the palette. Type to search settings and actions, or start with `!`:
+
+| Bang | What it does |
+| --- | --- |
+| `!rec` | Record with current settings until stopped |
+| `!rec 30s 3440x1440 60fps mp4 high` | Record for 30 s at 3440×1440, 60 fps (flags override settings for this run) |
+| `!live` | Go live with the current stream settings |
+| `!live twitch 6000k 1080p 60fps 2h` | Stream to Twitch at 6000 kbps, 1080p60, stop after 2 hours |
+| `!save !clip = !rec 30s 3440x1440 60fps` | Save a preset `!clip` |
+| `!save !quick` | Save current recording settings as a preset |
+| `!key <stream key>` | Store the stream key encrypted for your Windows user |
+| `!service twitch\|kick\|rumble\|custom` | Choose the streaming service |
+| `!url rtmp://server/app` | Set the ingest URL for Rumble or a custom RTMP(S) server |
+| `!bitrate 6000k` | Set stream bitrate |
+
+Supported duration units are `s`, `m`, `h`; resolutions include `720p`, `1080p`, `1440p`, `4k` or `WxH`; countdown is `cd=3`. Presets live in `%LOCALAPPDATA%\Taketwo\presets.json`.
+
+### Streaming notes
+
+- Twitch: `rtmps://live.twitch.tv/app`
+- Kick: `rtmps://fa723fc1b171.global-contribute.live-video.net/app`
+- Rumble/custom: get the ingest URL from your dashboard and set it with `!url`, then set the service with `!service rumble` (or `custom`).
+- The stream key is encrypted with Windows DPAPI (`stream_key_enc` in settings) and is never shown in palette previews.
+- With "Save local copy while streaming" on, one encode is sent to both the stream and a local `.mkv` file (saved in your output folder) using FFmpeg's tee muxer.
 
 ## Where files go
 

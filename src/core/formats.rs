@@ -210,6 +210,100 @@ impl FfmpegArgs {
         args
     }
 
+    /// Streams the live capture pipe to an RTMP(S) server, optionally saving a local MKV copy at the same time.
+    pub fn stream(
+        input: &str,
+        url: &str,
+        bitrate_kbps: u32,
+        fps: i32,
+        audio: bool,
+        local_file: Option<&str>,
+    ) -> Vec<String> {
+        let mut args: Vec<String> = Self::QUIET.iter().map(|s| (*s).to_string()).collect();
+        args.extend(
+            [
+                "-probesize",
+                "100M",
+                "-analyzeduration",
+                "0",
+                "-f",
+                "matroska",
+                "-i",
+                input,
+                "-map",
+                "0:v",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if audio {
+            args.push("-map".to_string());
+            args.push("0:a".to_string());
+        }
+        args.extend(
+            ["-fps_mode", "cfr", "-r", &fps.to_string()]
+                .into_iter()
+                .map(String::from),
+        );
+        let rate = bitrate_kbps.max(300);
+        let b = rate.to_string();
+        let buf = (rate * 2).to_string();
+        let gop = (fps * 2).to_string();
+        args.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-tune",
+                "zerolatency",
+                "-pix_fmt",
+                "yuv420p",
+                "-b:v",
+                &b,
+                "-maxrate",
+                &b,
+                "-bufsize",
+                &buf,
+                "-g",
+                &gop,
+                "-keyint_min",
+                &gop,
+                "-sc_threshold",
+                "0",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if audio {
+            args.extend(
+                ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+                    .into_iter()
+                    .map(String::from),
+            );
+        }
+        args.extend(
+            ["-max_muxing_queue_size", "4096"]
+                .into_iter()
+                .map(String::from),
+        );
+        match local_file {
+            Some(name) => {
+                args.push("-f".to_string());
+                args.push("tee".to_string());
+                args.push("-flags".to_string());
+                args.push("+global_header".to_string());
+                args.push(format!("[f=flv:onfail=ignore]{url}|[f=matroska]{name}"));
+            }
+            None => {
+                args.push("-f".to_string());
+                args.push("flv".to_string());
+                args.push(url.to_string());
+            }
+        }
+        args
+    }
+
     /// One or more FFmpeg runs that turn the master recording into the requested format.
     pub fn export(
         master: &str,

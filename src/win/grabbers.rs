@@ -322,22 +322,28 @@ impl WgcGrabber {
         };
 
         unsafe {
-            let mut canvas_tex: Option<ID3D11Texture2D> = None;
-            self.device
-                .CreateTexture2D(&desc, None, Some(&mut canvas_tex))
-                .map_err(|e| format!("CreateTexture2D canvas failed: {e}"))?;
-            let canvas = canvas_tex.ok_or("Missing canvas texture")?;
+            // A single source can be copied straight into the staging texture. Only
+            // multi-monitor layouts need the extra full-size canvas for compositing,
+            // which saves one full-frame texture (~20 MB at 3440x1440) in the common case.
+            if self.sources.len() > 1 {
+                let mut canvas_tex: Option<ID3D11Texture2D> = None;
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut canvas_tex))
+                    .map_err(|e| format!("CreateTexture2D canvas failed: {e}"))?;
+                let canvas = canvas_tex.ok_or("Missing canvas texture")?;
 
-            let mut rtv: Option<ID3D11RenderTargetView> = None;
-            if self
-                .device
-                .CreateRenderTargetView(&canvas, None, Some(&mut rtv))
-                .is_ok()
-            {
-                if let Some(view) = rtv {
-                    self.context
-                        .ClearRenderTargetView(&view, &[0.0, 0.0, 0.0, 1.0]);
+                let mut rtv: Option<ID3D11RenderTargetView> = None;
+                if self
+                    .device
+                    .CreateRenderTargetView(&canvas, None, Some(&mut rtv))
+                    .is_ok()
+                {
+                    if let Some(view) = rtv {
+                        self.context
+                            .ClearRenderTargetView(&view, &[0.0, 0.0, 0.0, 1.0]);
+                    }
                 }
+                self.canvas = Some(canvas);
             }
 
             desc.Usage = D3D11_USAGE_STAGING;
@@ -348,8 +354,6 @@ impl WgcGrabber {
                 .CreateTexture2D(&desc, None, Some(&mut staging_tex))
                 .map_err(|e| format!("CreateTexture2D staging failed: {e}"))?;
             let staging = staging_tex.ok_or("Missing staging texture")?;
-
-            self.canvas = Some(canvas);
             self.staging = Some(staging);
         }
         Ok(())
@@ -426,7 +430,13 @@ impl Grabber for WgcGrabber {
                     let w = (size.Width.min(t_desc.Width as i32) - cut_x).min(self.width - to_x);
                     let h = (size.Height.min(t_desc.Height as i32) - cut_y).min(self.height - to_y);
                     if w > 0 && h > 0 {
-                        if let Some(canvas) = &self.canvas {
+                        let single = self.sources.len() == 1;
+                        let dest = if single {
+                            self.staging.as_ref()
+                        } else {
+                            self.canvas.as_ref()
+                        };
+                        if let Some(dest_tex) = dest {
                             let src_box = D3D11_BOX {
                                 left: cut_x as u32,
                                 top: cut_y as u32,
@@ -435,12 +445,13 @@ impl Grabber for WgcGrabber {
                                 bottom: (cut_y + h) as u32,
                                 back: 1,
                             };
+                            let (dst_x, dst_y) = if single { (0, 0) } else { (to_x, to_y) };
                             unsafe {
                                 self.context.CopySubresourceRegion(
-                                    canvas,
+                                    dest_tex,
                                     0,
-                                    to_x as u32,
-                                    to_y as u32,
+                                    dst_x as u32,
+                                    dst_y as u32,
                                     0,
                                     &texture,
                                     0,
@@ -473,12 +484,17 @@ impl Grabber for WgcGrabber {
             return false;
         }
 
-        let (Some(canvas), Some(staging)) = (&self.canvas, &self.staging) else {
+        let Some(staging) = &self.staging else {
             return false;
         };
 
         unsafe {
-            self.context.CopyResource(staging, canvas);
+            if self.sources.len() > 1 {
+                let Some(canvas) = &self.canvas else {
+                    return false;
+                };
+                self.context.CopyResource(staging, canvas);
+            }
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             if self
                 .context

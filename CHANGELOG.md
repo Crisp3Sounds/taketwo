@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0 — 2026-12-30
+
+### Added
+
+- Command palette (`Ctrl+Space`) centered over a blurred desktop backdrop: fuzzy search across actions and settings, with keyboard and mouse selection
+- Bang commands and saved presets (`presets.json`): `!rec`, `!live`, inline options (`30s`, `3440x1440`, `60fps`, format, quality, countdown, bitrate, service), `!save name = !rec …`, `!key`, `!url`, `!service`, `!bitrate`
+- Auto-stop recordings and streams after a preset duration
+- Live streaming to Twitch and Kick over RTMPS, plus Rumble/custom RTMP(S) ingest URLs
+- Stream keys encrypted with Windows DPAPI
+- Streaming bitrate, optional resolution downscale, service and local-copy settings, also reachable as palette commands
+- Optional local MKV copy written from the same encode while streaming (FFmpeg tee muxer)
+- Go live / End live controls in the main window and tray menu
+
+### Changed
+
+- Recording memory use cut sharply at high resolutions: the NV12 frame pool is capped at about 24 MB (previously up to 300 MB / 12 frames), the audio ring buffer is 4 s instead of 20 s, single-source Graphics Capture copies straight into the staging texture (no full-size canvas texture), and the pipe buffer is smaller
+
 ## 1.3.0 — 2026-12-30
 
 First release of the complete Rust desktop app.
