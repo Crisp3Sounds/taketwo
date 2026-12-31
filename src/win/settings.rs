@@ -50,6 +50,11 @@ pub struct Settings {
     pub mic_offset_ms: i32,
     /// High-pass + noise gate on the microphone.
     pub mic_dsp: bool,
+    /// OpenSubsonic music server connection.
+    pub subsonic_url: String,
+    pub subsonic_user: String,
+    /// Password encrypted with Windows DPAPI (hex).
+    pub subsonic_pass_enc: String,
 }
 
 impl Default for Settings {
@@ -86,6 +91,9 @@ impl Default for Settings {
             system_offset_ms: 0,
             mic_offset_ms: 0,
             mic_dsp: true,
+            subsonic_url: String::new(),
+            subsonic_user: String::new(),
+            subsonic_pass_enc: String::new(),
         }
     }
 }

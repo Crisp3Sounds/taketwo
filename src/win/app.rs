@@ -2634,6 +2634,45 @@ impl App {
     }
 
     /// Handles `!scene …` commands: select, add, remove, or add a source layer.
+    /// Handles `!subsonic` connection settings.
+    fn subsonic_command(&mut self, rest: &str) -> String {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.is_empty() {
+            if self.settings.subsonic_url.is_empty() {
+                return "OpenSubsonic: not configured. Use !subsonic <url> <user> <password>"
+                    .to_string();
+            }
+            return format!(
+                "OpenSubsonic: {} as {} (password saved: {})",
+                self.settings.subsonic_url,
+                self.settings.subsonic_user,
+                if self.settings.subsonic_pass_enc.is_empty() {
+                    "no"
+                } else {
+                    "yes"
+                }
+            );
+        }
+        if tokens.len() < 3 {
+            return "Error: usage: !subsonic <url> <user> <password>".to_string();
+        }
+        let url = tokens[0].trim().trim_end_matches('/').to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return "Error: the OpenSubsonic URL must start with http:// or https://".to_string();
+        }
+        let user = tokens[1].to_string();
+        let pass = tokens[2..].join(" ");
+        let Some(enc) = secret::protect(pass.trim()) else {
+            return "Error: could not store the OpenSubsonic password.".to_string();
+        };
+        self.settings.subsonic_url = url.clone();
+        self.settings.subsonic_user = user.clone();
+        self.settings.subsonic_pass_enc = enc;
+        self.settings.save();
+        let _ = crate::core::subsonic::SubsonicClient::new(&url, &user, "");
+        format!("OpenSubsonic saved: {url} as {user}. Password encrypted for this Windows user.")
+    }
+
     fn scene_command(&mut self, rest: &str) -> String {
         let tokens: Vec<&str> = rest.split_whitespace().collect();
         let Some(&cmd) = tokens.first() else {
@@ -3118,6 +3157,9 @@ impl App {
         }
         if trimmed.starts_with('!') {
             let low = trimmed.to_ascii_lowercase();
+            if low == "!subsonic" || low.starts_with("!subsonic ") {
+                return self.subsonic_command(trimmed[9..].trim());
+            }
             if low == "!scenes" || low == "!scene" {
                 return if self.scenes.scenes.is_empty() {
                     "No scenes.".to_string()
