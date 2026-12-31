@@ -118,6 +118,7 @@ impl AudioInput {
         clock: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
         gain: f32,
         offset_ms: i32,
+        dsp: bool,
     ) -> Result<Self, String> {
         let awake = Arc::new(AtomicBool::new(false));
         let disposed = Arc::new(AtomicBool::new(false));
@@ -138,8 +139,8 @@ impl AudioInput {
             })
             .spawn(move || {
                 audio_thread(
-                    loopback, device_id, timeline, clock, offset_ms, source_w, awake_w, disposed_w,
-                    init_tx,
+                    loopback, device_id, timeline, clock, offset_ms, dsp, source_w, awake_w,
+                    disposed_w, init_tx,
                 );
             })
             .map_err(|e| e.to_string())?;
@@ -325,6 +326,7 @@ fn audio_thread(
     timeline: Arc<AudioTimeline>,
     clock: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
     offset_ms: i32,
+    dsp: bool,
     source: Arc<AudioSource>,
     awake: Arc<AtomicBool>,
     disposed: Arc<AtomicBool>,
@@ -348,7 +350,7 @@ fn audio_thread(
             }
         };
 
-        let mut mic_filter = if loopback {
+        let mut mic_filter = if loopback || !dsp {
             None
         } else {
             Some(MicFilter::new(SAMPLE_RATE as f32))

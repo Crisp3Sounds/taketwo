@@ -48,6 +48,8 @@ pub struct Settings {
     /// Sync offsets in milliseconds for the two mixer strips.
     pub system_offset_ms: i32,
     pub mic_offset_ms: i32,
+    /// High-pass + noise gate on the microphone.
+    pub mic_dsp: bool,
 }
 
 impl Default for Settings {
@@ -83,6 +85,7 @@ impl Default for Settings {
             mic_gain: 1.0,
             system_offset_ms: 0,
             mic_offset_ms: 0,
+            mic_dsp: true,
         }
     }
 }

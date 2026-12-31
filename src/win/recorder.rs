@@ -64,6 +64,8 @@ pub struct RecordOptions {
     /// Mixer strip sync offsets in milliseconds (positive = later).
     pub system_offset_ms: i32,
     pub mic_offset_ms: i32,
+    /// Microphone cleanup chain (high-pass + noise gate).
+    pub mic_dsp: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1002,6 +1004,7 @@ fn open_sound(
             make_clock(),
             options.system_gain,
             options.system_offset_ms,
+            false,
         ) {
             Ok(a) => Some(a),
             Err(e) => {
@@ -1025,6 +1028,7 @@ fn open_sound(
             make_clock(),
             options.mic_gain,
             options.mic_offset_ms,
+            options.mic_dsp,
         ) {
             Ok(a) => Some(a),
             Err(e) => {

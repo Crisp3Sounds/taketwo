@@ -92,6 +92,7 @@ pub enum BoolSetting {
     Microphone,
     CopyWhenDone,
     LivePreview,
+    MicDsp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -882,6 +883,7 @@ impl App {
             mic_gain: self.settings.mic_gain,
             system_offset_ms: self.settings.system_offset_ms,
             mic_offset_ms: self.settings.mic_offset_ms,
+            mic_dsp: self.settings.mic_dsp,
         };
         let tx = self.tx.clone();
         let rec = Arc::new(Recorder::new(
@@ -3207,6 +3209,7 @@ impl App {
                     self.preview_dirty = true;
                 }
             }
+            BoolSetting::MicDsp => self.settings.mic_dsp = !self.settings.mic_dsp,
         }
         if which == BoolSetting::Microphone {
             self.mic_cache = AudioInput::microphones();
