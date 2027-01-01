@@ -2647,24 +2647,18 @@ impl App {
                     self.set_notice("Nothing is playing.", false);
                 }
             }
-            PaletteAction::MusicNext => {
-                if let Some(p) = self.music.as_mut() {
-                    match p.next() {
-                        Ok(()) => self.set_notice(p.now_playing(), false),
-                        Err(e) => self.set_notice(format!("Music: {e}"), true),
+            PaletteAction::MusicNext | PaletteAction::MusicPrev => {
+                let next = matches!(action, PaletteAction::MusicNext);
+                let outcome: Result<String, String> = match self.music.as_mut() {
+                    Some(p) => {
+                        let r = if next { p.next() } else { p.prev() };
+                        r.map(|_| p.now_playing())
                     }
-                } else {
-                    self.set_notice("Nothing is playing.", false);
-                }
-            }
-            PaletteAction::MusicPrev => {
-                if let Some(p) = self.music.as_mut() {
-                    match p.prev() {
-                        Ok(()) => self.set_notice(p.now_playing(), false),
-                        Err(e) => self.set_notice(format!("Music: {e}"), true),
-                    }
-                } else {
-                    self.set_notice("Nothing is playing.", false);
+                    None => Ok("Nothing is playing.".to_string()),
+                };
+                match outcome {
+                    Ok(msg) => self.set_notice(msg, false),
+                    Err(e) => self.set_notice(format!("Music: {e}"), true),
                 }
             }
             PaletteAction::LoadProfile(name) => {
