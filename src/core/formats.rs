@@ -304,6 +304,34 @@ impl FfmpegArgs {
         args
     }
 
+    /// Saves the last `seconds` of an existing media file without re-encoding.
+    pub fn clip(input: &str, output: &str, seconds: f64) -> Vec<String> {
+        let secs = seconds.max(0.5);
+        [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-sseof",
+            &format!("-{secs:.3}"),
+            "-i",
+            input,
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-avoid_negative_ts",
+            "make_zero",
+            "-movflags",
+            "+faststart",
+            output,
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
+
     /// One or more FFmpeg runs that turn the master recording into the requested format.
     pub fn export(
         master: &str,

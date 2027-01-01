@@ -2720,6 +2720,97 @@ impl App {
     }
 
     /// Handles `!scene …` commands: select, add, remove, or add a source layer.
+    /// Saves the last few seconds of the latest recording (or a given file) as a new clip.
+    fn clip_command(&mut self, rest: &str) -> String {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let secs = tokens
+            .first()
+            .and_then(|t| t.trim_end_matches('s').parse::<f64>().ok())
+            .filter(|v| *v >= 0.5 && *v <= 86_400.0)
+            .unwrap_or(15.0);
+        let given_path = if let Some(first) = tokens.first() {
+            if first.trim_end_matches('s').parse::<f64>().is_ok() {
+                if tokens.len() > 1 {
+                    Some(PathBuf::from(tokens[1..].join(" ").trim_matches('"')))
+                } else {
+                    None
+                }
+            } else {
+                Some(PathBuf::from(rest.trim().trim_matches('"')))
+            }
+        } else {
+            None
+        };
+        let input = match given_path {
+            Some(p) => p,
+            None => match self.recent.iter().map(|r| r.path.clone()).find(|p| {
+                matches!(
+                    p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+                    Some("mp4" | "mkv" | "mov" | "webm" | "avi" | "wmv")
+                )
+            }) {
+                Some(p) => p,
+                None => return "No recording found to clip. Record something first or pass a file path.".to_string(),
+            },
+        };
+        if !input.exists() {
+            return format!("Error: file not found: {}", input.display());
+        }
+        let folder = input
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(&self.settings.folder));
+        let _ = fs::create_dir_all(&folder);
+        let stem = input
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Recording".to_string());
+        let ext_raw = input
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_else(|| "mp4".to_string());
+        let ext = format!(
+            ".{}",
+            if matches!(ext_raw.as_str(), "mp4" | "mkv" | "mov") {
+                ext_raw.as_str()
+            } else {
+                "mkv"
+            }
+        );
+        let out_stem = format!("{stem} clip {}s", secs.round() as u32);
+        let output = screenshot::unique_output(&folder, &out_stem, &ext);
+        let args = crate::core::formats::FfmpegArgs::clip(
+            &input.to_string_lossy(),
+            &output.to_string_lossy(),
+            secs,
+        );
+        let mut child = match Ffmpeg::start(&args, false) {
+            Ok(c) => c,
+            Err(e) => return format!("Error: {e}"),
+        };
+        let mut err = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            use std::io::Read;
+            let _ = stderr.read_to_string(&mut err);
+        }
+        match child.wait() {
+            Ok(st) if st.success() => {
+                let name = output
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.add_recent(output);
+                format!("Saved clip: {name}")
+            }
+            Ok(_) => format!(
+                "Error: clip failed: {}",
+                Ffmpeg::last_line(&err).unwrap_or_else(|| "ffmpeg error".to_string())
+            ),
+            Err(e) => format!("Error: {e}"),
+        }
+    }
+
     /// Saved settings profiles: `!profile save <name>`, `!profile load <name>`, `!profile delete <name>`, `!profiles`.
     fn profile_command(&mut self, rest: &str) -> String {
         let file = home_dir().join("profiles.json");
@@ -3473,6 +3564,9 @@ impl App {
         }
         if trimmed.starts_with('!') {
             let low = trimmed.to_ascii_lowercase();
+            if low == "!clip" || low.starts_with("!clip ") {
+                return self.clip_command(trimmed[5..].trim());
+            }
             if low == "!profiles" || low == "!profile" {
                 return self.profile_command("");
             }
