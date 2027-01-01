@@ -10,6 +10,7 @@ pub mod native;
 pub mod ocr;
 pub mod palette;
 pub mod picker;
+pub mod presence;
 pub mod recorder;
 pub mod scene_render;
 pub mod screenshot;

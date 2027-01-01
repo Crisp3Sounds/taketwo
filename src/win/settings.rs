@@ -55,6 +55,10 @@ pub struct Settings {
     pub subsonic_user: String,
     /// Password encrypted with Windows DPAPI (hex).
     pub subsonic_pass_enc: String,
+    /// Discord/Fluxer Rich Presence application id (empty = off).
+    pub presence_client_id: String,
+    /// Optional custom IPC pipe path for Fluxer or other compatible clients.
+    pub presence_pipe: String,
 }
 
 impl Default for Settings {
@@ -94,6 +98,8 @@ impl Default for Settings {
             subsonic_url: String::new(),
             subsonic_user: String::new(),
             subsonic_pass_enc: String::new(),
+            presence_client_id: String::new(),
+            presence_pipe: String::new(),
         }
     }
 }

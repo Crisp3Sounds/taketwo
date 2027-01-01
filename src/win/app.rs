@@ -43,6 +43,7 @@ use super::native::{
 };
 use super::palette::{self, PaletteAction, PaletteItem};
 use super::picker;
+use super::presence::{self, Presence};
 use super::recorder::{RecordOptions, Recorder, StreamConfig, Take};
 use super::screenshot::{self, Still};
 use super::secret;
@@ -294,6 +295,7 @@ pub struct App {
     music: Option<MusicPlayer>,
     music_tick: u64,
     replay_mode: bool,
+    presence: Option<Arc<std::sync::Mutex<Presence>>>,
     notice: Option<Notice>,
     picker_open: bool,
 
@@ -454,6 +456,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         music: None,
         music_tick: 0,
         replay_mode: false,
+        presence: None,
         notice: None,
         picker_open: false,
         update: None,
@@ -643,6 +646,9 @@ impl App {
             }
         }
         self.spawn_update_check();
+        if !self.settings.presence_client_id.is_empty() {
+            self.start_presence();
+        }
         let tx = self.tx.clone();
         let _ = thread::Builder::new()
             .name("taketwo-cleanup".to_string())
@@ -3118,6 +3124,101 @@ impl App {
         }
     }
 
+    fn start_presence(&mut self) {
+        let id = self.settings.presence_client_id.trim().to_string();
+        if id.is_empty() {
+            self.presence = None;
+            return;
+        }
+        let shared = Arc::new(std::sync::Mutex::new(Presence::default()));
+        self.presence = Some(Arc::clone(&shared));
+        presence::spawn(id, self.settings.presence_pipe.clone(), shared);
+    }
+
+    fn update_presence(&self) {
+        let Some(shared) = &self.presence else {
+            return;
+        };
+        let details = match self.phase {
+            RecPhase::Idle => {
+                if self.countdown.is_some() {
+                    "Starting soon"
+                } else if self.export.is_some() {
+                    "Exporting a recording"
+                } else if self.replay_mode {
+                    "Replay buffer on"
+                } else {
+                    "Idle"
+                }
+            }
+            RecPhase::Starting => "Starting capture",
+            RecPhase::Recording => {
+                if self.rec_live {
+                    "Live streaming"
+                } else if self.replay_mode {
+                    "Replay buffer on"
+                } else {
+                    "Recording"
+                }
+            }
+            RecPhase::Stopping => "Finishing capture",
+        };
+        let state = if self.use_scene {
+            self.scenes
+                .active
+                .clone()
+                .map(|n| format!("Scene: {n}"))
+                .unwrap_or_else(|| "Taketwo".to_string())
+        } else {
+            self.source_summary().0
+        };
+        if let Ok(mut g) = shared.lock() {
+            g.details = details.to_string();
+            g.state = state;
+        }
+    }
+
+    /// Handles display presence: `!presence <client_id> [pipe]` enables, `!presence off` disables, `!presence` shows status.
+    fn presence_command(&mut self, rest: &str) -> String {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        match tokens.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+            None | Some("status") => {
+                if self.settings.presence_client_id.is_empty() {
+                    "Rich Presence: off. Use !presence <client_id> [pipe-path]".to_string()
+                } else {
+                    format!(
+                        "Rich Presence: client {} (pipe: {})",
+                        self.settings.presence_client_id,
+                        if self.settings.presence_pipe.is_empty() {
+                            "discord-ipc-0..9"
+                        } else {
+                            self.settings.presence_pipe.as_str()
+                        }
+                    )
+                }
+            }
+            Some("off") | Some("disable") => {
+                self.settings.presence_client_id.clear();
+                self.settings.presence_pipe.clear();
+                self.settings.save();
+                self.presence = None;
+                "Rich Presence disabled.".to_string()
+            }
+            Some(_) => {
+                let id = tokens[0].to_string();
+                if id.len() < 5 || !id.chars().all(|c| c.is_ascii_digit()) {
+                    return "Error: the Discord/Fluxer application id must be numeric".to_string();
+                }
+                self.settings.presence_client_id = id.clone();
+                self.settings.presence_pipe =
+                    tokens.get(1).map(|s| s.to_string()).unwrap_or_default();
+                self.settings.save();
+                self.start_presence();
+                format!("Rich Presence enabled for application {id}.")
+            }
+        }
+    }
+
     /// Handles OpenSubsonic music playback: `!music play <query>`, pause/resume/next/prev/volume/status.
     fn music_command(&mut self, rest: &str) -> String {
         let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -3770,6 +3871,9 @@ impl App {
         }
         if trimmed.starts_with('!') {
             let low = trimmed.to_ascii_lowercase();
+            if low == "!presence" || low.starts_with("!presence ") {
+                return self.presence_command(trimmed[9..].trim());
+            }
             if low == "!replay" || low.starts_with("!replay ") {
                 return self.replay_command(trimmed[7..].trim());
             }
@@ -4327,6 +4431,7 @@ impl App {
                 need_main = true;
             }
         }
+        self.update_presence();
         let previewing = self.phase == RecPhase::Idle
             && self.countdown.is_none()
             && !self.picker_open
