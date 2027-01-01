@@ -19,7 +19,7 @@ use windows::Win32::System::Com::{
     CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -374,9 +374,36 @@ pub fn put_file_on_clipboard(hwnd: HWND, file: &Path) -> bool {
     put_media_on_clipboard(hwnd, file, None)
 }
 
+const CF_UNICODETEXT: u32 = 13;
+
+pub fn clipboard_text(hwnd: HWND) -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::Memory::GlobalSize;
+    unsafe {
+        OpenClipboard(hwnd).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|handle| {
+            let mem = HGLOBAL(handle.0);
+            // Bound the read even if the producer omitted the terminator.
+            let len = (GlobalSize(mem) / 2).min(8193);
+            let ptr = GlobalLock(mem).cast::<u16>();
+            if ptr.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(ptr, len);
+            let result = units
+                .iter()
+                .position(|&u| u == 0)
+                .and_then(|end| String::from_utf16(&units[..end]).ok());
+            let _ = GlobalUnlock(mem);
+            result
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 /// Copies plain Unicode text to the clipboard (CF_UNICODETEXT).
 pub fn put_text_on_clipboard(hwnd: HWND, text: &str) -> bool {
-    const CF_UNICODETEXT: u32 = 13;
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = wide.len() * 2;
     for tries in 0..=5 {

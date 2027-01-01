@@ -5,12 +5,14 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_BACK, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, SW_SHOW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WINDOW_EX_STYLE, WM_CHAR, WM_CLOSE,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCDESTROY, WM_PAINT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WINDOW_EX_STYLE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCDESTROY, WM_PAINT, WM_PASTE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -38,6 +40,7 @@ const ACCENT: (u8, u8, u8, u8) = (255, 90, 95, 255);
 
 #[derive(Clone, Debug)]
 pub enum PaletteAction {
+    EditStreamKey,
     ToggleRecord,
     TogglePause,
     GoLive,
@@ -119,8 +122,198 @@ struct PaletteState {
     items: Vec<PaletteItem>,
     presets: Vec<Preset>,
     query: String,
+    edit: Edit,
+    first: usize,
     sel: usize,
     tx: mpsc::Sender<AppEvent>,
+}
+
+fn key_prompt(query: &str) -> bool {
+    query
+        .split_whitespace()
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("!key"))
+}
+
+fn display_query(query: &str) -> String {
+    if key_prompt(query) && query.split_whitespace().nth(1).is_some() {
+        "!key ••••••••".into()
+    } else {
+        query.to_owned()
+    }
+}
+
+// Byte offsets always fall on UTF-8 boundaries. Keep the key prefix outside
+// the editable range so deleting it cannot expose the secret as plain text.
+#[derive(Default)]
+struct Edit {
+    anchor: usize,
+    caret: usize,
+    dragging: bool,
+    stops: Vec<(usize, f32)>,
+}
+
+fn start_of_value(q: &str) -> usize {
+    if key_prompt(q) {
+        let end = q.len() - q.trim_start().len() + 4;
+        if q.len() > end {
+            return end + q[end..].chars().next().unwrap().len_utf8();
+        }
+    }
+    0
+}
+
+impl Edit {
+    fn at(pos: usize) -> Self {
+        Self {
+            anchor: pos,
+            caret: pos,
+            ..Self::default()
+        }
+    }
+    fn select(&mut self, pos: usize, extend: bool) {
+        self.caret = pos;
+        if !extend {
+            self.anchor = pos;
+        }
+    }
+    fn range(&self) -> std::ops::Range<usize> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+    fn replace(&mut self, q: &mut String, text: &str) -> bool {
+        let range = self.range();
+        let mut next = q.clone();
+        next.replace_range(range.clone(), text);
+        let limit = if key_prompt(&next) { 4096 } else { 180 };
+        if next.chars().count() > limit
+            || (key_prompt(&next) && next.split_whitespace().count() > 2)
+        {
+            return false;
+        }
+        self.select((range.start + text.len()).max(start_of_value(&next)), false);
+        *q = next;
+        true
+    }
+    fn paste(&mut self, q: &mut String, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() || text.contains(char::is_control) {
+            return false;
+        }
+        if q.trim().eq_ignore_ascii_case("!key")
+            && self.caret == q.len()
+            && self.range().is_empty()
+            && !q.ends_with(' ')
+        {
+            return self.replace(q, &format!(" {text}"));
+        }
+        self.replace(q, text)
+    }
+    fn select_all(&mut self, q: &str) {
+        self.anchor = start_of_value(q);
+        self.caret = q.len();
+    }
+
+    fn navigate(&mut self, q: &mut String, vk: u16, shift: bool) {
+        let start = start_of_value(q);
+        if start != 0 && start == q.len() && vk == VK_BACK.0 {
+            q.clear();
+            *self = Self::default();
+            return;
+        }
+        let left = q[..self.caret]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+            .max(start);
+        let right = self.caret + q[self.caret..].chars().next().map_or(0, char::len_utf8);
+        let range = self.range();
+        if vk == VK_BACK.0 || vk == VK_DELETE.0 {
+            if range.is_empty() {
+                self.anchor = if vk == VK_BACK.0 { left } else { right };
+            }
+            self.replace(q, "");
+            return;
+        }
+        let collapse = !shift && !range.is_empty();
+        let pos = if vk == VK_HOME.0 {
+            start
+        } else if vk == VK_END.0 {
+            q.len()
+        } else if vk == VK_LEFT.0 {
+            if collapse { range.start } else { left }
+        } else if collapse {
+            range.end
+        } else {
+            right
+        };
+        self.select(pos, shift);
+    }
+
+    fn point(&mut self, q: &str, x: f32, extend: bool) {
+        let pos = self
+            .stops
+            .iter()
+            .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+            .map_or(q.len(), |s| s.0);
+        if q.is_char_boundary(pos) {
+            self.select(pos.max(start_of_value(q)), extend);
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui<'_>, q: &str) {
+        let start = start_of_value(q);
+        let mut visible = String::new();
+        let mut left = self.caret;
+        let width = |s: &str| ui.text_width(s, 16., Weight::SemiBold);
+        let glyph = |i: usize, ch: char| if start > 0 && i >= start { '•' } else { ch };
+        for (i, ch) in q[..self.caret].char_indices().rev() {
+            visible.insert(0, glyph(i, ch));
+            if width(&visible) > W - 88. {
+                visible.remove(0);
+                break;
+            }
+            left = i;
+        }
+        let mut cx = 56. + width(&visible);
+        let mut a = 56.;
+        self.stops.clear();
+        self.stops.push((left, 56.));
+        visible.clear();
+        for (offset, ch) in q[left..].char_indices() {
+            let i = left + offset;
+            visible.push(glyph(i, ch));
+            let x = 56. + width(&visible);
+            if x > W - 88. + 56. {
+                visible.pop();
+                break;
+            }
+            let end = i + ch.len_utf8();
+            self.stops.push((end, x));
+            if end <= self.anchor {
+                a = x;
+            }
+            if end == self.caret {
+                cx = x;
+            }
+        }
+        if a != cx {
+            ui.rect(cx.min(a), 24., (cx - a).abs(), 28., 3., (74, 105, 215, 210));
+        }
+        if q.is_empty() {
+            ui.text(
+                "Search settings and actions, or type !rec / !live",
+                60.,
+                38.,
+                16.,
+                Weight::Regular,
+                DIM,
+                Align::Left,
+            );
+        } else {
+            ui.text(&visible, 56., 38., 16., Weight::SemiBold, TEXT, Align::Left);
+        }
+        ui.rect(cx, 27., 2., 22., 1., ACCENT);
+    }
 }
 
 impl PaletteState {
@@ -131,7 +324,7 @@ impl PaletteState {
             let ql = q.to_ascii_lowercase();
             match presets::describe_bang(q, &self.presets) {
                 Ok(preview) => out.push(Entry {
-                    title: q.to_string(),
+                    title: display_query(q),
                     subtitle: preview,
                     category: "Run".to_string(),
                     action: PaletteAction::RunBang(q.to_string()),
@@ -160,7 +353,7 @@ impl PaletteState {
                     });
                 }
             }
-            out.truncate(MAX_ROWS);
+
             return out;
         }
 
@@ -214,11 +407,12 @@ impl PaletteState {
                 });
             }
         }
-        out.truncate(MAX_ROWS);
+
         out
     }
 
     fn on_query_changed(&mut self) {
+        self.first = 0;
         self.sel = 0;
     }
 
@@ -232,8 +426,19 @@ impl PaletteState {
         self.sel = (cur + delta).rem_euclid(len as i32) as usize;
     }
 
-    fn activate(&self, hwnd: HWND, entries: &[Entry]) {
+    fn activate(&mut self, hwnd: HWND, entries: &[Entry]) {
         if let Some(e) = entries.get(self.sel.min(entries.len().saturating_sub(1))) {
+            if matches!(e.action, PaletteAction::EditStreamKey)
+                || self.query.trim().eq_ignore_ascii_case("!key")
+            {
+                self.query = "!key ".into();
+                self.edit = Edit::at(self.query.len());
+                self.on_query_changed();
+                unsafe {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                return;
+            }
             if !matches!(e.action, PaletteAction::Noop) {
                 let _ = self.tx.send(AppEvent::PaletteAction(e.action.clone()));
             }
@@ -248,6 +453,11 @@ impl PaletteState {
         if self.sel >= entries.len() {
             self.sel = entries.len().saturating_sub(1);
         }
+        self.first = self
+            .first
+            .min(self.sel)
+            .max((self.sel + 1).saturating_sub(MAX_ROWS))
+            .min(entries.len().saturating_sub(MAX_ROWS));
         if self.out.width() != self.bg.width() || self.out.height() != self.bg.height() {
             return;
         }
@@ -270,29 +480,7 @@ impl PaletteState {
             ui.ring(38.0, 38.0, 6.5, MUTED, 2.0);
             ui.line(43.0, 43.0, 48.0, 48.0, MUTED, 2.2);
 
-            if self.query.is_empty() {
-                let hint = "Search settings and actions, or type !rec / !live";
-                ui.text(hint, 56.0, 38.0, 16.0, Weight::Regular, DIM, Align::Left);
-            } else {
-                let avail = W - 56.0 - 30.0;
-                let mut shown = self.query.clone();
-                while ui.text_width(&shown, 16.0, Weight::SemiBold) > avail
-                    && shown.chars().count() > 1
-                {
-                    shown.remove(0);
-                }
-                let tw = ui.text(
-                    &shown,
-                    56.0,
-                    38.0,
-                    16.0,
-                    Weight::SemiBold,
-                    TEXT,
-                    Align::Left,
-                );
-                let cx = (56.0 + tw + 3.0).min(W - 24.0);
-                ui.rect(cx, 27.0, 2.0, 22.0, 1.0, ACCENT);
-            }
+            self.edit.draw(&mut ui, &self.query);
             ui.line(22.0, 68.0, W - 22.0, 68.0, (255, 255, 255, 22), 1.0);
 
             if entries.is_empty() {
@@ -306,9 +494,9 @@ impl PaletteState {
                     Align::Center,
                 );
             } else {
-                for (i, e) in entries.iter().enumerate() {
+                for (i, e) in entries.iter().skip(self.first).take(MAX_ROWS).enumerate() {
                     let y = LIST_TOP + i as f32 * ROW_H;
-                    let selected = i == self.sel;
+                    let selected = i + self.first == self.sel;
                     if selected {
                         ui.rect(20.0, y, W - 40.0, ROW_BOX_H, 10.0, (255, 90, 95, 40));
                         ui.frame(20.0, y, W - 40.0, ROW_BOX_H, 10.0, (255, 90, 95, 150), 1.0);
@@ -460,13 +648,40 @@ extern "system" fn palette_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 }
                 LRESULT(0)
             }
+            // TranslateMessage sends Ctrl+V as the SYN control character.
+            WM_PASTE | WM_CHAR if msg == WM_PASTE || wparam.0 == 0x16 => {
+                if !ptr.is_null() {
+                    if let Some(text) = super::native::clipboard_text(hwnd) {
+                        let state = &mut *ptr;
+                        if state.edit.paste(&mut state.query, &text) {
+                            state.on_query_changed();
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CHAR if matches!(wparam.0, 1 | 3 | 24) && !ptr.is_null() => {
+                let state = &mut *ptr;
+                if wparam.0 == 1 {
+                    state.edit.select_all(&state.query);
+                } else if !key_prompt(&state.query) && !state.edit.range().is_empty() {
+                    let selected = &state.query[state.edit.range()];
+                    if super::native::put_text_on_clipboard(hwnd, selected) && wparam.0 == 24 {
+                        state.edit.replace(&mut state.query, "");
+                        state.on_query_changed();
+                    }
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+                LRESULT(0)
+            }
             WM_CHAR => {
                 if !ptr.is_null() {
                     if let Some(ch) = char::from_u32(wparam.0 as u32) {
                         if !ch.is_control() {
                             let state = &mut *ptr;
-                            if state.query.chars().count() < 180 {
-                                state.query.push(ch);
+
+                            if state.edit.replace(&mut state.query, &ch.to_string()) {
                                 state.on_query_changed();
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
@@ -487,11 +702,19 @@ extern "system" fn palette_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             let entries = state.entries();
                             state.activate(hwnd, &entries);
                         }
-                        vk if vk == VK_BACK.0 => {
-                            if state.query.pop().is_some() {
+                        vk if [VK_BACK, VK_DELETE, VK_HOME, VK_END, VK_LEFT, VK_RIGHT]
+                            .iter()
+                            .any(|k| k.0 == vk) =>
+                        {
+                            state.edit.navigate(
+                                &mut state.query,
+                                vk,
+                                GetKeyState(VK_SHIFT.0 as i32) < 0,
+                            );
+                            if vk == VK_BACK.0 || vk == VK_DELETE.0 {
                                 state.on_query_changed();
-                                let _ = InvalidateRect(hwnd, None, false);
                             }
+                            let _ = InvalidateRect(hwnd, None, false);
                         }
                         vk if vk == VK_UP.0 => {
                             state.move_sel(-1);
@@ -506,19 +729,60 @@ extern "system" fn palette_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 }
                 LRESULT(0)
             }
-            WM_LBUTTONDOWN => {
-                if !ptr.is_null() {
-                    let state = &mut *ptr;
-                    let x = (lparam.0 & 0xFFFF) as i16 as f32 / state.scale;
-                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / state.scale;
-                    let _ = x;
-                    let idx = ((y - LIST_TOP) / ROW_H).floor();
-                    if y >= LIST_TOP && idx >= 0.0 {
-                        let idx = idx as usize;
+            WM_MOUSEWHEEL if !ptr.is_null() => {
+                let state = &mut *ptr;
+                let len = state.entries().len();
+                if len > 0 {
+                    let delta = if (wparam.0 >> 16) as i16 > 0 { -3 } else { 3 };
+                    state.first = state
+                        .first
+                        .saturating_add_signed(delta)
+                        .min(len.saturating_sub(MAX_ROWS));
+                    state.sel = state
+                        .sel
+                        .clamp(state.first, (state.first + MAX_ROWS - 1).min(len - 1));
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED | WM_LBUTTONUP if !ptr.is_null() => {
+                if (*ptr).edit.dragging {
+                    (*ptr).edit.dragging = false;
+                    if msg == WM_LBUTTONUP {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN | WM_MOUSEMOVE if !ptr.is_null() => {
+                let state = &mut *ptr;
+                let x = lparam.0 as i16 as f32 / state.scale;
+                let y = (lparam.0 >> 16) as i16 as f32 / state.scale;
+                let down = msg == WM_LBUTTONDOWN;
+                if state.edit.dragging || (down && (10.0..68.0).contains(&y)) {
+                    if down {
+                        state.edit.dragging = true;
+                        let _ = SetCapture(hwnd);
+                    }
+                    state
+                        .edit
+                        .point(&state.query, x, !down || GetKeyState(VK_SHIFT.0 as i32) < 0);
+                    let _ = InvalidateRect(hwnd, None, false);
+                } else if (20.0..W - 20.).contains(&x)
+                    && y >= LIST_TOP
+                    && (y - LIST_TOP) % ROW_H < ROW_BOX_H
+                {
+                    let row = ((y - LIST_TOP) / ROW_H) as usize;
+                    let idx = state.first + row;
+                    if row < MAX_ROWS && (down || idx != state.sel) {
                         let entries = state.entries();
                         if idx < entries.len() {
                             state.sel = idx;
-                            state.activate(hwnd, &entries);
+                            if down {
+                                state.activate(hwnd, &entries);
+                            } else {
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
                         }
                     }
                 }
@@ -532,6 +796,7 @@ extern "system" fn palette_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 /// Opens the command palette centered on the primary screen over a blurred desktop backdrop.
 pub fn open_palette(
     owner: HWND,
+    initial: &str,
     monitors: &[MonitorTarget],
     fallback_scale: f32,
     items: Vec<PaletteItem>,
@@ -586,7 +851,9 @@ pub fn open_palette(
         scale,
         items,
         presets,
-        query: String::new(),
+        query: initial.to_owned(),
+        edit: Edit::at(initial.len()),
+        first: 0,
         sel: 0,
         tx,
     });
@@ -624,5 +891,73 @@ pub fn open_palette(
         let _ = InvalidateRect(hwnd, None, false);
         let _ = UpdateWindow(hwnd);
         Ok(hwnd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_and_select_all_use_rendered_text_boundaries() {
+        let mut pix = Pixmap::new(720, 464).unwrap();
+        let mut ui = Ui::new(&mut pix, 1.);
+        let mut q = String::from("one two three");
+        let mut edit = Edit::at(q.len());
+        edit.draw(&mut ui, &q);
+        edit.point(&q, edit.stops[7].1, false);
+        edit.point(&q, edit.stops[4].1, true);
+        assert_eq!(&q[edit.range()], "two");
+        assert!(edit.paste(&mut q, "second"));
+        assert_eq!(q, "one second three");
+        edit.select_all(&q);
+        assert!(edit.paste(&mut q, "!key dummy"));
+        edit.select_all(&q);
+        assert_eq!(&q[edit.range()], "dummy");
+        assert!(edit.paste(&mut q, "replacement"));
+        assert_eq!(q, "!key replacement");
+    }
+
+    #[test]
+    fn selection_replaces_unicode_and_protects_key_prefix() {
+        let mut q = String::from("aé🎧b");
+        let mut edit = Edit::at(q.len());
+        edit.navigate(&mut q, VK_LEFT.0, false);
+        edit.navigate(&mut q, VK_LEFT.0, true);
+        edit.navigate(&mut q, VK_LEFT.0, true);
+        assert!(edit.paste(&mut q, "new"));
+        assert_eq!(q, "anewb");
+        edit.navigate(&mut q, VK_DELETE.0, false);
+        assert_eq!(q, "anew");
+        let mut q = String::from("!key dummy");
+        let mut edit = Edit::at(q.len());
+        edit.navigate(&mut q, VK_HOME.0, true);
+        assert!(edit.paste(&mut q, "replacement"));
+        assert_eq!(q, "!key replacement");
+        edit.navigate(&mut q, VK_HOME.0, false);
+        edit.navigate(&mut q, VK_BACK.0, false);
+        assert_eq!(q, "!key replacement");
+    }
+
+    #[test]
+    fn pasted_key_round_trips_without_appearing_in_preview() {
+        let key = format!("Dummy_AbC-{}+=", "x".repeat(240));
+        for prefix in ["!key ", "!KEY"] {
+            let mut query = prefix.to_owned();
+            assert!(Edit::at(query.len()).paste(&mut query, &format!(" {key}\r\n")));
+            assert_eq!(display_query(&query), "!key ••••••••");
+            assert!(!presets::describe_bang(&query, &[]).unwrap().contains(&key));
+            assert!(matches!(presets::parse_bang(&query, &[]),
+                Ok(presets::BangCommand::SetKey(value)) if value == key));
+        }
+    }
+
+    #[test]
+    fn invalid_paste_never_inserts_a_partial_key() {
+        let mut query = String::from("!key ");
+        for text in ["  ", "one two", "one\n!live", &"x".repeat(4097)] {
+            assert!(!Edit::at(query.len()).paste(&mut query, text));
+            assert_eq!(query, "!key ");
+        }
     }
 }

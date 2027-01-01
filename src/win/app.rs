@@ -222,8 +222,17 @@ impl Hit {
     }
 }
 
+#[path = "settings_page.rs"]
+mod settings_page;
+use settings_page::SettingsTab;
+
 #[derive(Clone)]
 enum Act {
+    Settings(Option<SettingsTab>),
+    Preference(PaletteAction),
+    Prompt(&'static str),
+    MicrophoneDevice,
+    CountdownMenu,
     PickArea,
     SetSource(Source),
     PopupMonitors,
@@ -241,6 +250,7 @@ enum Act {
 }
 
 pub struct App {
+    settings_tab: Option<SettingsTab>,
     hwnd: HWND,
     tray: Tray,
     settings: Settings,
@@ -419,6 +429,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         scale,
         cache: None,
         hits: Vec::new(),
+        settings_tab: None,
         tx,
         rx,
         rec: None,
@@ -898,6 +909,7 @@ impl App {
             }),
         ));
         self.rec = Some(Arc::clone(&rec));
+        self.settings_tab = None;
         self.phase = RecPhase::Starting;
         self.paused = false;
         self.peak = 0.0;
@@ -1563,6 +1575,7 @@ impl App {
                 }
             }
         }
+        self.settings_tab = None;
         self.countdown = Some(CountdownState {
             duration,
             started: Instant::now(),
@@ -2148,6 +2161,10 @@ impl App {
     // ----------------------------------------------------------------- command palette and bangs
 
     fn open_palette(&mut self) {
+        self.open_prompt("");
+    }
+
+    fn open_prompt(&mut self, initial: &str) {
         if let Some(h) = self.palette_hwnd.take() {
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
@@ -2164,6 +2181,7 @@ impl App {
         }
         match palette::open_palette(
             self.hwnd,
+            initial,
             &self.monitors,
             self.scale,
             self.palette_items(),
@@ -2535,10 +2553,10 @@ impl App {
         };
         v.push(PaletteItem::new(
             format!("Stream key: {key_state}"),
-            "Type !key <your stream key> to store it securely",
+            "Select, paste with Ctrl+V, then press Enter to save",
             "Live",
             "stream key secret token",
-            PaletteAction::Noop,
+            PaletteAction::EditStreamKey,
         ));
         v.push(PaletteItem::new(
             "Open recordings folder",
@@ -2717,7 +2735,7 @@ impl App {
                 let err = msg.starts_with("Error:");
                 self.set_notice(msg, err);
             }
-            PaletteAction::Noop => {}
+            PaletteAction::Noop | PaletteAction::EditStreamKey => {}
         }
     }
 
@@ -3662,7 +3680,7 @@ impl App {
                 self.settings.stream_url = u.clone();
                 self.settings.stream_service = service.to_string();
                 self.settings.save();
-                self.set_notice(format!("Stream server URL set to {u}."), false);
+                self.set_notice("Stream server URL saved.", false);
             }
             Ok(BangCommand::SetService(s)) => {
                 self.settings.stream_service = s.clone();
@@ -4199,6 +4217,28 @@ impl App {
 
     fn handle_action(&mut self, act: Act) {
         match act {
+            Act::Settings(tab) => {
+                if tab.is_none() || !self.is_busy() {
+                    self.settings_tab = tab;
+                    self.hits.clear();
+                    self.invalidate();
+                }
+            }
+            Act::Preference(action) => self.on_palette_action(action),
+            Act::Prompt(prefix) => self.open_prompt(prefix),
+            Act::MicrophoneDevice => self.open_mic_picker(),
+            Act::CountdownMenu => {
+                let entries: Vec<_> = Settings::COUNTDOWNS
+                    .iter()
+                    .map(|&secs| {
+                        PopupEntry::new(settings_page::countdown_label(secs))
+                            .checked(self.settings.countdown == secs)
+                    })
+                    .collect();
+                if let Some(i) = ui::popup_at_cursor(self.hwnd, &entries) {
+                    self.handle_event(AppEvent::SetCountdown(Settings::COUNTDOWNS[i]));
+                }
+            }
             Act::PickArea => self.open_picker(AreaMode::Record),
             Act::PickScene => {
                 if self.scenes.scenes.len() == 1 {
@@ -4449,6 +4489,7 @@ impl App {
             && self.countdown.is_none()
             && !self.picker_open
             && self.palette_hwnd.is_none()
+            && self.settings_tab.is_none()
             && self.settings.live_preview;
         if self.preview_fade.is_some() {
             need_main = true;
@@ -4590,6 +4631,12 @@ impl App {
             hits: Vec::new(),
         };
         d.ui.clear(BG);
+        if let Some(tab) = self.settings_tab {
+            tab.draw(&mut d, &self.settings, &self.mic_cache, self.notice.as_ref());
+            let hits = std::mem::take(&mut d.hits);
+            drop(d);
+            return Some((pix, hits));
+        }
 
         let exporting_pct = self
             .export
@@ -5231,6 +5278,16 @@ impl App {
         // ---------- Footer
         d.ui.line(24.0, 666.0, 476.0, 666.0, (255, 255, 255, 22), 1.0);
         let footer_y = 686.0;
+        d.button(
+            195.0,
+            672.0,
+            110.0,
+            28.0,
+            "Settings",
+            BtnStyle::Active,
+            Act::Settings(Some(SettingsTab::Recording)),
+            !source_locked,
+        );
         d.ui.text(
             &format!("Taketwo {}", Updater::CURRENT),
             24.0,
@@ -5468,6 +5525,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             return LRESULT(0);
         }
         match msg {
+            windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+                if wparam.0 == 0x1b && app.settings_tab.is_some() =>
+            {
+                app.handle_action(Act::Settings(None));
+                LRESULT(0)
+            }
             WM_PAINT => {
                 app.on_paint();
                 LRESULT(0)
