@@ -4246,6 +4246,12 @@ impl App {
         } else if self.phase == RecPhase::Stopping {
             self.update_bar();
         }
+        if let Some(music) = self.music.as_mut() {
+            if music.take_ended() {
+                music.advance_after_end();
+                need_main = true;
+            }
+        }
         if self.music.is_some() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

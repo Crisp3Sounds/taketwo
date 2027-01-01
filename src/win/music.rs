@@ -1,11 +1,14 @@
 //! Music playback through the Windows MediaPlayer (WinRT). Audio goes to the default
 //! output device, so PC-sound capture and live streams pick it up automatically.
 
-use windows::Foundation::Uri;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::Foundation::{TypedEventHandler, Uri};
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::{MediaPlaybackState, MediaPlayer};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::core::HSTRING;
+use windows::core::{HSTRING, IInspectable};
 
 #[derive(Debug, Clone)]
 pub struct Track {
@@ -21,6 +24,7 @@ pub struct Player {
     pub index: usize,
     pub current: Option<Track>,
     volume: f64,
+    ended: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -30,12 +34,21 @@ impl Player {
             let player = MediaPlayer::new().map_err(|e| format!("MediaPlayer unavailable: {e}"))?;
             let _ = player.SetAutoPlay(true);
             let _ = player.SetVolume(0.8);
+            let ended = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&ended);
+            let _ = player.MediaEnded(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
+                move |_sender, _args| {
+                    flag.store(true, Ordering::Relaxed);
+                    Ok(())
+                },
+            ));
             Ok(Self {
                 player,
                 queue: Vec::new(),
                 index: 0,
                 current: None,
                 volume: 0.8,
+                ended,
             })
         }
     }
@@ -45,6 +58,7 @@ impl Player {
             return Err("Nothing queued to play.".to_string());
         };
         self.index = index;
+        self.ended.store(false, Ordering::Relaxed);
         let uri = Uri::CreateUri(&HSTRING::from(track.url.as_str()))
             .map_err(|e| format!("Invalid stream URL: {e}"))?;
         let source =
@@ -57,6 +71,21 @@ impl Player {
             .map_err(|e| format!("Could not start playback: {e}"))?;
         self.current = Some(track);
         Ok(())
+    }
+
+    /// Returns true once when the current track reached its natural end.
+    pub fn take_ended(&self) -> bool {
+        self.ended.swap(false, Ordering::Relaxed)
+    }
+
+    /// Moves to the next queued track after one finishes; returns false at the end of the queue.
+    pub fn advance_after_end(&mut self) -> bool {
+        if self.index + 1 < self.queue.len() {
+            self.play_index(self.index + 1).is_ok()
+        } else {
+            self.current = None;
+            false
+        }
     }
 
     pub fn next(&mut self) -> Result<(), String> {
