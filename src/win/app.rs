@@ -2813,47 +2813,73 @@ impl App {
                     "replay-{}.nut",
                     super::native::format_session_stamp()
                 ));
-                if let Err(e) = fs::copy(&master, &snapshot) {
-                    return format!("Error: could not snapshot the replay buffer: {e}");
-                }
                 let folder = PathBuf::from(&self.settings.folder);
                 let _ = fs::create_dir_all(&folder);
                 let stem = format_still_stem("Replay");
                 let output = screenshot::unique_output(&folder, &stem, ".mkv");
-                let args = crate::core::formats::FfmpegArgs::clip(
-                    &snapshot.to_string_lossy(),
-                    &output.to_string_lossy(),
-                    secs,
+                let tx = self.tx.clone();
+                let out_for_thread = output.clone();
+                let snap_for_thread = snapshot.clone();
+                let master_for_thread = master.clone();
+                let _ = thread::Builder::new()
+                    .name("taketwo-replay".to_string())
+                    .spawn(move || {
+                        let result = (|| -> Result<PathBuf, String> {
+                            fs::copy(&master_for_thread, &snap_for_thread).map_err(|e| {
+                                format!("could not snapshot the replay buffer: {e}")
+                            })?;
+                            let args = crate::core::formats::FfmpegArgs::clip(
+                                &snap_for_thread.to_string_lossy(),
+                                &out_for_thread.to_string_lossy(),
+                                secs,
+                            );
+                            let mut child = Ffmpeg::start(&args, false)?;
+                            let err_thread = child.stderr.take().map(|mut stderr| {
+                                thread::spawn(move || {
+                                    use std::io::Read;
+                                    let mut s = String::new();
+                                    let _ = stderr.read_to_string(&mut s);
+                                    s
+                                })
+                            });
+                            let start = Instant::now();
+                            let mut status = None;
+                            while start.elapsed() < Duration::from_secs(25) {
+                                match child.try_wait() {
+                                    Ok(Some(st)) => {
+                                        status = Some(st);
+                                        break;
+                                    }
+                                    Ok(None) => thread::sleep(Duration::from_millis(30)),
+                                    Err(e) => return Err(e.to_string()),
+                                }
+                            }
+                            if status.is_none() {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                            }
+                            let err = err_thread
+                                .map(|t| t.join().unwrap_or_default())
+                                .unwrap_or_default();
+                            match status {
+                                Some(st) if st.success() => Ok(out_for_thread.clone()),
+                                Some(_) => Err(Ffmpeg::last_line(&err)
+                                    .unwrap_or_else(|| "ffmpeg error".to_string())),
+                                None => {
+                                    Err("timed out while extracting the last seconds".to_string())
+                                }
+                            }
+                        })();
+                        let _ = fs::remove_file(&snap_for_thread);
+                        if result.is_err() {
+                            let _ = fs::remove_file(&out_for_thread);
+                        }
+                        let _ = tx.send(AppEvent::ReplayDone(result));
+                    });
+                return format!(
+                    "Saving the last {}s replay in the background…",
+                    secs.round() as u32
                 );
-                let mut child = match Ffmpeg::start(&args, false) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = fs::remove_file(&snapshot);
-                        return format!("Error: {e}");
-                    }
-                };
-                let mut err = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = stderr.read_to_string(&mut err);
-                }
-                let status = child.wait();
-                let _ = fs::remove_file(&snapshot);
-                match status {
-                    Ok(st) if st.success() => {
-                        let name = output
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        self.add_recent(output);
-                        format!("Saved replay clip: {name} (last {}s)", secs.round() as u32)
-                    }
-                    Ok(_) => format!(
-                        "Error: replay export failed: {}",
-                        Ffmpeg::last_line(&err).unwrap_or_else(|| "ffmpeg error".to_string())
-                    ),
-                    Err(e) => format!("Error: {e}"),
-                }
             }
         }
     }
