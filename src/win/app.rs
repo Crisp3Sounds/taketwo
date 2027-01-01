@@ -2169,6 +2169,50 @@ impl App {
             "live stream broadcast twitch kick rumble",
             PaletteAction::GoLive,
         ));
+        if let Some(music) = &self.music {
+            let now = music.now_playing();
+            for (title, kw, action) in [
+                (
+                    "Music: Pause",
+                    "music pause song audio",
+                    PaletteAction::MusicPause,
+                ),
+                (
+                    "Music: Resume",
+                    "music resume play song audio",
+                    PaletteAction::MusicResume,
+                ),
+                (
+                    "Music: Next track",
+                    "music next song skip audio",
+                    PaletteAction::MusicNext,
+                ),
+                (
+                    "Music: Previous track",
+                    "music previous prev song audio",
+                    PaletteAction::MusicPrev,
+                ),
+            ] {
+                v.push(PaletteItem::new(title, now.clone(), "Music", kw, action));
+            }
+        }
+        if let Ok(raw) = fs::read_to_string(home_dir().join("profiles.json")) {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(&raw)
+            {
+                let mut names: Vec<String> = map.keys().cloned().collect();
+                names.sort();
+                for name in names {
+                    v.push(PaletteItem::new(
+                        format!("Profile: {name}"),
+                        "Load saved recording / streaming settings",
+                        "Profiles",
+                        "profile preset settings load",
+                        PaletteAction::LoadProfile(name),
+                    ));
+                }
+            }
+        }
         if let Some(active) = self.scenes.active.clone() {
             v.push(PaletteItem::new(
                 "Record active scene",
@@ -2583,6 +2627,51 @@ impl App {
             }
             PaletteAction::RecordScene => self.start_scene_record(),
             PaletteAction::OcrLastScreenshot => self.ocr_last_screenshot(),
+            PaletteAction::MusicPause => {
+                if let Some(p) = self.music.as_ref() {
+                    match p.pause() {
+                        Ok(()) => self.set_notice("Music paused.", false),
+                        Err(e) => self.set_notice(format!("Music: {e}"), true),
+                    }
+                } else {
+                    self.set_notice("Nothing is playing.", false);
+                }
+            }
+            PaletteAction::MusicResume => {
+                if let Some(p) = self.music.as_ref() {
+                    match p.resume() {
+                        Ok(()) => self.set_notice("Music resumed.", false),
+                        Err(e) => self.set_notice(format!("Music: {e}"), true),
+                    }
+                } else {
+                    self.set_notice("Nothing is playing.", false);
+                }
+            }
+            PaletteAction::MusicNext => {
+                if let Some(p) = self.music.as_mut() {
+                    match p.next() {
+                        Ok(()) => self.set_notice(p.now_playing(), false),
+                        Err(e) => self.set_notice(format!("Music: {e}"), true),
+                    }
+                } else {
+                    self.set_notice("Nothing is playing.", false);
+                }
+            }
+            PaletteAction::MusicPrev => {
+                if let Some(p) = self.music.as_mut() {
+                    match p.prev() {
+                        Ok(()) => self.set_notice(p.now_playing(), false),
+                        Err(e) => self.set_notice(format!("Music: {e}"), true),
+                    }
+                } else {
+                    self.set_notice("Nothing is playing.", false);
+                }
+            }
+            PaletteAction::LoadProfile(name) => {
+                let msg = self.profile_command(&format!("load {name}"));
+                let err = msg.starts_with("Error:");
+                self.set_notice(msg, err);
+            }
             PaletteAction::Noop => {}
         }
     }

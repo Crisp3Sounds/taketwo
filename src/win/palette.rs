@@ -67,6 +67,11 @@ pub enum PaletteAction {
     SetScene(String),
     RecordScene,
     OcrLastScreenshot,
+    MusicPause,
+    MusicResume,
+    MusicNext,
+    MusicPrev,
+    LoadProfile(String),
     Noop,
 }
 
