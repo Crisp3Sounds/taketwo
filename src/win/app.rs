@@ -2637,6 +2637,118 @@ impl App {
     }
 
     /// Handles `!scene …` commands: select, add, remove, or add a source layer.
+    /// Saved settings profiles: `!profile save <name>`, `!profile load <name>`, `!profile delete <name>`, `!profiles`.
+    fn profile_command(&mut self, rest: &str) -> String {
+        let file = home_dir().join("profiles.json");
+        let mut store: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let cmd = tokens
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let save_file = |store: &serde_json::Map<String, serde_json::Value>| -> Result<(), String> {
+            let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+            fs::write(&file, json).map_err(|e| e.to_string())
+        };
+        match cmd.as_str() {
+            "" | "list" => {
+                if store.is_empty() {
+                    "No profiles saved. Use !profile save <name>".to_string()
+                } else {
+                    let mut names: Vec<&String> = store.keys().collect();
+                    names.sort();
+                    names
+                        .iter()
+                        .map(|n| {
+                            format!("{}{}", n, if *n == &self.settings.format { "" } else { "" })
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+            "save" => {
+                let Some(name) = tokens.get(1) else {
+                    return "Error: usage: !profile save <name>".to_string();
+                };
+                if tokens.len() > 2 {
+                    return "Error: profile names cannot contain spaces".to_string();
+                }
+                let mut snapshot = self.settings.clone();
+                // Do not duplicate secrets inside profiles.
+                snapshot.stream_key_enc = String::new();
+                snapshot.subsonic_pass_enc = String::new();
+                let value = match serde_json::to_value(&snapshot) {
+                    Ok(v) => v,
+                    Err(e) => return format!("Error: {e}"),
+                };
+                store.insert((*name).to_string(), value);
+                match save_file(&store) {
+                    Ok(()) => format!("Saved profile {name}."),
+                    Err(e) => format!("Error: could not save profiles: {e}"),
+                }
+            }
+            "load" => {
+                let Some(name) = tokens.get(1) else {
+                    return "Error: usage: !profile load <name>".to_string();
+                };
+                let Some(value) = store.get(*name).cloned() else {
+                    return format!("Error: profile not found: {name}");
+                };
+                let mut loaded: Settings = match serde_json::from_value(value) {
+                    Ok(s) => s,
+                    Err(e) => return format!("Error: bad profile: {e}"),
+                };
+                if self.phase != RecPhase::Idle {
+                    return "Error: stop recording or streaming before loading a profile."
+                        .to_string();
+                }
+                loaded.stream_key_enc = self.settings.stream_key_enc.clone();
+                loaded.subsonic_pass_enc = self.settings.subsonic_pass_enc.clone();
+                loaded.folder = self.settings.folder.clone();
+                loaded.stream_service = if ["twitch", "kick", "rumble", "custom"]
+                    .contains(&loaded.stream_service.as_str())
+                {
+                    loaded.stream_service
+                } else {
+                    "twitch".to_string()
+                };
+                loaded.quality = loaded.quality.min(2);
+                if !Settings::RATES.contains(&loaded.fps) {
+                    loaded.fps = 60;
+                }
+                if !Settings::COUNTDOWNS.contains(&loaded.countdown) {
+                    loaded.countdown = 0;
+                }
+                self.settings = loaded;
+                self.scenes.active = self.scenes.active.clone();
+                self.use_scene = false;
+                self.preview_dirty = true;
+                self.settings.save();
+                self.invalidate();
+                format!("Loaded profile {name}.")
+            }
+            "delete" | "del" | "remove" | "rm" => {
+                let Some(name) = tokens.get(1) else {
+                    return "Error: usage: !profile delete <name>".to_string();
+                };
+                if store.remove(*name).is_none() {
+                    return format!("Error: profile not found: {name}");
+                }
+                match save_file(&store) {
+                    Ok(()) => format!("Deleted profile {name}."),
+                    Err(e) => format!("Error: {e}"),
+                }
+            }
+            _ => {
+                "Usage: !profile save <name> | load <name> | delete <name> | !profiles".to_string()
+            }
+        }
+    }
+
     /// Handles OpenSubsonic music playback: `!music play <query>`, pause/resume/next/prev/volume/status.
     fn music_command(&mut self, rest: &str) -> String {
         let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -3278,6 +3390,12 @@ impl App {
         }
         if trimmed.starts_with('!') {
             let low = trimmed.to_ascii_lowercase();
+            if low == "!profiles" || low == "!profile" {
+                return self.profile_command("");
+            }
+            if low.starts_with("!profile ") {
+                return self.profile_command(trimmed[9..].trim());
+            }
             if low == "!music" || low.starts_with("!music ") {
                 return self.music_command(trimmed[6..].trim());
             }
