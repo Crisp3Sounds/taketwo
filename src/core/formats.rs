@@ -246,8 +246,9 @@ impl FfmpegArgs {
                 .map(String::from),
         );
         let rate = bitrate_kbps.max(300);
-        let b = rate.to_string();
-        let buf = (rate * 2).to_string();
+        // FFmpeg defaults to bits, while the UI and presets use kilobits.
+        let b = format!("{rate}k");
+        let buf = format!("{}k", u64::from(rate) * 2);
         let gop = (fps * 2).to_string();
         args.extend(
             [

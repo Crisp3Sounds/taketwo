@@ -58,6 +58,74 @@ fn video_exports_drop_audio_when_recording_has_none() {
 }
 
 #[test]
+#[ignore = "requires FFmpeg with libx264, set TAKETWO_TEST_FFMPEG"]
+fn stream_preserves_color_in_decoded_video() {
+    use std::process::Command;
+    let ffmpeg = std::env::var_os("TAKETWO_TEST_FFMPEG").expect("set TAKETWO_TEST_FFMPEG");
+    let dir = std::env::temp_dir().join(format!("taketwo-color-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(&ffmpeg)
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    run(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1920x1080:rate=60",
+        "-t",
+        "1",
+        "-c:v",
+        "ffv1",
+        "source.mkv",
+    ]);
+    for local in [None, Some("copy.mkv")] {
+        let name = if local.is_some() {
+            "tee.flv"
+        } else {
+            "direct.flv"
+        };
+        let args = FfmpegArgs::stream("source.mkv", name, 6000, 60, false, local);
+        run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        for file in [Some(name), local].into_iter().flatten() {
+            let rgb = run(&[
+                "-i",
+                file,
+                "-ss",
+                "0.5",
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=64:36",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]);
+            assert_eq!(rgb.len(), 64 * 36 * 3);
+            let colorful = rgb
+                .chunks_exact(3)
+                .filter(|p| p[0].abs_diff(p[1]) > 80)
+                .count();
+            assert!(colorful > 500, "{file} lost the test pattern colors");
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+    }
+    std::fs::remove_file(dir.join("source.mkv")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn stream_commands_target_rtmp_with_low_latency_cbr() {
     let plain = FfmpegArgs::stream(
         "inpipe",
@@ -70,16 +138,13 @@ fn stream_commands_target_rtmp_with_low_latency_cbr() {
     assert!(plain.windows(2).any(|w| w[0] == "-f" && w[1] == "flv"));
     assert!(plain.contains(&"rtmps://live.example/app/key".to_string()));
     assert!(plain.contains(&"zerolatency".to_string()));
-    assert!(plain.windows(2).any(|w| w[0] == "-b:v" && w[1] == "6000"));
+    for flag in ["-b:v", "-minrate", "-maxrate"] {
+        assert!(plain.windows(2).any(|w| w[0] == flag && w[1] == "6000k"));
+    }
     assert!(
         plain
             .windows(2)
-            .any(|w| w[0] == "-minrate" && w[1] == "6000")
-    );
-    assert!(
-        plain
-            .windows(2)
-            .any(|w| w[0] == "-maxrate" && w[1] == "6000")
+            .any(|w| w[0] == "-bufsize" && w[1] == "12000k")
     );
     assert!(plain.iter().any(|a| a.contains("nal-hrd=cbr")));
     assert!(
@@ -113,7 +178,13 @@ fn stream_commands_target_rtmp_with_low_latency_cbr() {
         !both.iter().any(|a| a == "0:a"),
         "silent stream should not map audio"
     );
-    assert!(both.windows(2).any(|w| w[0] == "-b:v" && w[1] == "4000"));
+    for flag in ["-b:v", "-minrate", "-maxrate"] {
+        assert!(both.windows(2).any(|w| w[0] == flag && w[1] == "4000k"));
+    }
+    assert!(
+        both.windows(2)
+            .any(|w| w[0] == "-bufsize" && w[1] == "8000k")
+    );
 }
 
 #[test]
