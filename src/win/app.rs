@@ -3871,6 +3871,19 @@ impl App {
         }
         if trimmed.starts_with('!') {
             let low = trimmed.to_ascii_lowercase();
+            if low == "!devices" || low == "!webcams" {
+                let devices = super::capture_devices::list();
+                return if devices.is_empty() {
+                    "No video capture devices found.".to_string()
+                } else {
+                    devices
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, name))| format!("{}: {}", i + 1, name))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+            }
             if low == "!presence" || low.starts_with("!presence ") {
                 return self.presence_command(trimmed[9..].trim());
             }

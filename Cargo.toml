@@ -62,6 +62,7 @@ features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Foundation_Collections",
+    "Devices_Enumeration",
     "Media",
     "Media_Core",
     "Media_Playback",

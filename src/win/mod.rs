@@ -1,5 +1,6 @@
 pub mod app;
 pub mod audio_input;
+pub mod capture_devices;
 pub mod ffmpeg;
 pub mod grabbers;
 pub mod hotkeys;
