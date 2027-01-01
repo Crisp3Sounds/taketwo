@@ -261,10 +261,14 @@ impl FfmpegArgs {
                 "yuv420p",
                 "-b:v",
                 &b,
+                "-minrate",
+                &b,
                 "-maxrate",
                 &b,
                 "-bufsize",
                 &buf,
+                "-x264-params",
+                "nal-hrd=cbr:force-cfr=1",
                 "-g",
                 &gop,
                 "-keyint_min",
@@ -287,13 +291,20 @@ impl FfmpegArgs {
                 .into_iter()
                 .map(String::from),
         );
+        // Low-latency RTMP output: live mode, no duration/filesize rewrite wait at the end.
+        args.extend(
+            ["-rtmp_live", "live", "-flvflags", "no_duration_filesize"]
+                .into_iter()
+                .map(String::from),
+        );
         match local_file {
             Some(name) => {
                 args.push("-f".to_string());
                 args.push("tee".to_string());
                 args.push("-flags".to_string());
                 args.push("+global_header".to_string());
-                args.push(format!("[f=flv:onfail=ignore]{url}|[f=matroska]{name}"));
+                // No onfail=ignore: if the stream slave fails, fail the whole run so the app reports it.
+                args.push(format!("[f=flv]{url}|[f=matroska]{name}"));
             }
             None => {
                 args.push("-f".to_string());

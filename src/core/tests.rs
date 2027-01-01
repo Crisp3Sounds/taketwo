@@ -74,7 +74,23 @@ fn stream_commands_target_rtmp_with_low_latency_cbr() {
     assert!(
         plain
             .windows(2)
+            .any(|w| w[0] == "-minrate" && w[1] == "6000")
+    );
+    assert!(
+        plain
+            .windows(2)
             .any(|w| w[0] == "-maxrate" && w[1] == "6000")
+    );
+    assert!(plain.iter().any(|a| a.contains("nal-hrd=cbr")));
+    assert!(
+        plain
+            .windows(2)
+            .any(|w| w[0] == "-rtmp_live" && w[1] == "live")
+    );
+    assert!(
+        plain
+            .windows(2)
+            .any(|w| w[0] == "-flvflags" && w[1] == "no_duration_filesize")
     );
     assert!(plain.windows(2).any(|w| w[0] == "-c:a" && w[1] == "aac"));
     assert!(plain.contains(&"matroska".to_string()));
@@ -90,8 +106,9 @@ fn stream_commands_target_rtmp_with_low_latency_cbr() {
     assert!(both.windows(2).any(|w| w[0] == "-f" && w[1] == "tee"));
     assert!(
         both.iter()
-            .any(|a| a.contains("[f=flv:onfail=ignore]rtmp://srv/app/key|[f=matroska]live-1.mkv"))
+            .any(|a| a.contains("[f=flv]rtmp://srv/app/key|[f=matroska]live-1.mkv"))
     );
+    assert!(!both.iter().any(|a| a.contains("onfail=ignore")));
     assert!(
         !both.iter().any(|a| a == "0:a"),
         "silent stream should not map audio"

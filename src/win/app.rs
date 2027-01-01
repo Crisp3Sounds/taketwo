@@ -39,7 +39,7 @@ use super::log::{Log, home_dir, session_dir};
 use super::music::{Player as MusicPlayer, Track};
 use super::native::{
     Rect, format_recording_stem, format_still_stem, open_shell, pick_folder, put_file_on_clipboard,
-    put_media_on_clipboard, put_text_on_clipboard, show_in_explorer, to_wide,
+    put_media_on_clipboard, put_text_on_clipboard, to_wide,
 };
 use super::palette::{self, PaletteAction, PaletteItem};
 use super::picker;
@@ -67,9 +67,7 @@ const COUNT_H: f32 = 200.0;
 type Rgba = (u8, u8, u8, u8);
 
 const BG: Rgba = (18, 19, 36, 255);
-#[allow(dead_code)]
 const CARD: Rgba = (27, 29, 56, 255);
-#[allow(dead_code)]
 const BORDER: Rgba = (255, 255, 255, 22);
 const TEXT: Rgba = (241, 243, 248, 255);
 const MUTED: Rgba = (158, 164, 190, 255);
@@ -224,7 +222,6 @@ impl Hit {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 enum Act {
     PickArea,
     SetSource(Source),
@@ -232,21 +229,13 @@ enum Act {
     PopupWindows,
     PickScene,
     ToggleRecord,
-    TogglePause,
     GoLive,
     ScreenshotCurrent,
-    PopupMic,
     ToggleBool(BoolSetting),
     PopupFormat,
     PopupQuality,
-    SetQuality(usize),
     PopupFps,
-    SetCountdown(u32),
     ChangeFolder,
-    OpenFolder,
-    OpenRecent(usize),
-    CopyRecent(usize),
-    FolderRecent(usize),
     UpdateClick,
 }
 
@@ -4142,10 +4131,8 @@ impl App {
                 }
             }
             Act::ToggleRecord => self.toggle_record(),
-            Act::TogglePause => self.toggle_pause(),
             Act::GoLive => self.toggle_live(),
             Act::ScreenshotCurrent => self.screenshot_current(),
-            Act::PopupMic => self.open_mic_picker(),
             Act::ToggleBool(b) => self.toggle_bool(b),
             Act::PopupFormat => {
                 let entries: Vec<PopupEntry> = Format::ALL
@@ -4171,7 +4158,6 @@ impl App {
                     self.handle_event(AppEvent::SetQuality(i));
                 }
             }
-            Act::SetQuality(q) => self.handle_event(AppEvent::SetQuality(q)),
             Act::PopupFps => {
                 let entries: Vec<PopupEntry> = Settings::RATES
                     .iter()
@@ -4183,7 +4169,6 @@ impl App {
                     }
                 }
             }
-            Act::SetCountdown(c) => self.handle_event(AppEvent::SetCountdown(c)),
             Act::ChangeFolder => {
                 let initial = PathBuf::from(&self.settings.folder);
                 if let Some(folder) = pick_folder(
@@ -4196,31 +4181,6 @@ impl App {
                     self.recent = scan_recents(Path::new(&self.settings.folder));
                     let shown = self.settings.folder.clone();
                     self.set_notice(format!("Recordings will be saved in {shown}"), false);
-                }
-            }
-            Act::OpenFolder => self.open_folder(),
-            Act::OpenRecent(i) => {
-                if let Some(r) = self.recent.get(i) {
-                    open_shell(&r.path);
-                }
-            }
-            Act::CopyRecent(i) => {
-                if let Some(r) = self.recent.get(i) {
-                    let path = r.path.clone();
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    if put_file_on_clipboard(self.hwnd, &path) {
-                        self.set_notice(format!("Copied {name} to the clipboard."), false);
-                    } else {
-                        self.set_notice("The clipboard is busy. Try again.", true);
-                    }
-                }
-            }
-            Act::FolderRecent(i) => {
-                if let Some(r) = self.recent.get(i) {
-                    show_in_explorer(&r.path);
                 }
             }
             Act::UpdateClick => {
@@ -5161,7 +5121,6 @@ struct Draw<'a> {
     hits: Vec<Hit>,
 }
 
-#[allow(dead_code)]
 #[allow(dead_code)]
 impl<'a> Draw<'a> {
     fn add_hit(&mut self, x: f32, y: f32, w: f32, h: f32, act: Act, enabled: bool) {

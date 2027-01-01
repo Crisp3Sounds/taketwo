@@ -197,6 +197,7 @@ impl Recorder {
                     stopping_w,
                     paused_w,
                     sounds_w,
+                    master_slot_w,
                     started_tx.clone(),
                 );
                 if let Err(ref e) = res {
@@ -313,6 +314,7 @@ fn run_recorder(
     stopping: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     sounds: Arc<Mutex<(Option<AudioInput>, Option<AudioInput>)>>,
+    master_slot: Arc<Mutex<Option<PathBuf>>>,
     started_tx: mpsc::Sender<Result<(), String>>,
 ) -> Result<Take, String> {
     let mut hardware = Ffmpeg::best_encoder();
@@ -378,6 +380,7 @@ fn run_recorder(
             &stopping,
             &paused,
             &sounds,
+            &master_slot,
             &started_tx,
         ) {
             Ok(take) => return Ok(take),
@@ -430,6 +433,7 @@ fn record_once(
     stopping: &Arc<AtomicBool>,
     paused: &Arc<AtomicBool>,
     sounds: &Arc<Mutex<(Option<AudioInput>, Option<AudioInput>)>>,
+    master_slot: &Arc<Mutex<Option<PathBuf>>>,
     started_tx: &mpsc::Sender<Result<(), String>>,
 ) -> Result<Take, AttemptError> {
     let _ = fs::create_dir_all(session_dir());
@@ -439,6 +443,7 @@ fn record_once(
     } else {
         None
     };
+    *master_slot.lock().unwrap() = master.clone();
     let live_local_name: Option<String> = options.stream.as_ref().and_then(|s| {
         s.save_local_to
             .as_ref()

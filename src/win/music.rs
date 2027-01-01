@@ -45,18 +45,16 @@ impl Player {
             return Err("Nothing queued to play.".to_string());
         };
         self.index = index;
-        unsafe {
-            let uri = Uri::CreateUri(&HSTRING::from(track.url.as_str()))
-                .map_err(|e| format!("Invalid stream URL: {e}"))?;
-            let source = MediaSource::CreateFromUri(&uri)
-                .map_err(|e| format!("Could not open stream: {e}"))?;
-            self.player
-                .SetSource(&source)
-                .map_err(|e| format!("Could not open stream: {e}"))?;
-            self.player
-                .Play()
-                .map_err(|e| format!("Could not start playback: {e}"))?;
-        }
+        let uri = Uri::CreateUri(&HSTRING::from(track.url.as_str()))
+            .map_err(|e| format!("Invalid stream URL: {e}"))?;
+        let source =
+            MediaSource::CreateFromUri(&uri).map_err(|e| format!("Could not open stream: {e}"))?;
+        self.player
+            .SetSource(&source)
+            .map_err(|e| format!("Could not open stream: {e}"))?;
+        self.player
+            .Play()
+            .map_err(|e| format!("Could not start playback: {e}"))?;
         self.current = Some(track);
         Ok(())
     }
@@ -78,30 +76,23 @@ impl Player {
     }
 
     pub fn pause(&self) -> Result<(), String> {
-        unsafe { self.player.Pause().map_err(|e| e.to_string()) }
+        self.player.Pause().map_err(|e| e.to_string())
     }
 
     pub fn resume(&self) -> Result<(), String> {
-        unsafe { self.player.Play().map_err(|e| e.to_string()) }
+        self.player.Play().map_err(|e| e.to_string())
     }
 
     pub fn set_volume(&mut self, percent: f64) {
         self.volume = (percent / 100.0).clamp(0.0, 1.0);
-        unsafe {
-            let _ = self.player.SetVolume(self.volume);
-        }
-    }
-
-    pub fn volume(&self) -> f64 {
-        self.volume
+        let _ = self.player.SetVolume(self.volume);
     }
 
     pub fn state_label(&self) -> &'static str {
-        let state = unsafe {
-            self.player
-                .PlaybackSession()
-                .and_then(|s| s.PlaybackState())
-        };
+        let state = self
+            .player
+            .PlaybackSession()
+            .and_then(|s| s.PlaybackState());
         match state {
             Ok(MediaPlaybackState::Playing) => "Playing",
             Ok(MediaPlaybackState::Paused) => "Paused",
