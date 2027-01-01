@@ -4868,8 +4868,13 @@ impl App {
             }
         };
         let _ = l1;
-        let line2 =
-            "Ctrl+Shift+F8 picks an area · Ctrl+Shift+F7 screenshots an area · Ctrl+Space palette";
+        let music_text = self
+            .music
+            .as_ref()
+            .map(|m| format!("Music: {}", m.now_playing()));
+        let line2 = music_text.as_deref().unwrap_or(
+            "Ctrl+Shift+F8 picks an area · Ctrl+Shift+F7 screenshots an area · Ctrl+Space palette",
+        );
         let line2_fit = d.ui.fit(line2, 10.5, Weight::Regular, 452.0);
         d.ui.text(
             &line2_fit,
