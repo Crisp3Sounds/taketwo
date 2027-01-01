@@ -1066,6 +1066,36 @@ impl App {
         self.preview_dirty = true;
     }
 
+    /// Takes a PNG of the current source, runs Windows OCR, copies the text and saves a .txt beside it.
+    fn ocr_current_screen(&mut self) -> String {
+        let (target, _, _) = match self.resolve(&self.source) {
+            Ok(t) => t,
+            Err(e) => return format!("Error: {e}"),
+        };
+        let folder = PathBuf::from(&self.settings.folder);
+        let still = match screenshot::take_screenshot(&target, self.settings.cursor, &folder) {
+            Ok(s) => s,
+            Err(e) => return format!("Error: {e}"),
+        };
+        self.last_screenshot = Some(still.path.clone());
+        self.add_recent(still.path.clone());
+        match super::ocr::recognize_file(&still.path) {
+            Ok(text) if text.trim().is_empty() => "OCR found no text on screen.".to_string(),
+            Ok(text) => {
+                let copied = put_text_on_clipboard(self.hwnd, &text);
+                let txt = still.path.with_extension("txt");
+                let _ = fs::write(&txt, &text);
+                let chars = text.chars().count();
+                if copied {
+                    format!("OCR: copied {chars} characters from the screen to the clipboard")
+                } else {
+                    format!("OCR: {chars} characters saved to {}", txt.display())
+                }
+            }
+            Err(e) => format!("Error: OCR failed: {e}"),
+        }
+    }
+
     /// Runs Windows OCR on the most recent screenshot, copies the text and saves a .txt beside it.
     fn ocr_last_screenshot(&mut self) {
         let path = self.last_screenshot.clone().or_else(|| {
@@ -2272,6 +2302,13 @@ impl App {
             PaletteAction::ScreenshotArea,
         ));
         v.push(PaletteItem::new(
+            "OCR: screenshot current source and read text",
+            "Takes a PNG of the current source, recognises text, copies it and saves a .txt",
+            "Capture",
+            "ocr read text recognize current screen source clipboard",
+            PaletteAction::OcrCurrentScreen,
+        ));
+        v.push(PaletteItem::new(
             "OCR: read text from last screenshot",
             "Recognise text with Windows OCR, copy it to the clipboard and save a .txt",
             "Capture",
@@ -2630,6 +2667,11 @@ impl App {
             }
             PaletteAction::RecordScene => self.start_scene_record(),
             PaletteAction::OcrLastScreenshot => self.ocr_last_screenshot(),
+            PaletteAction::OcrCurrentScreen => {
+                let msg = self.ocr_current_screen();
+                let err = msg.starts_with("Error:");
+                self.set_notice(msg, err);
+            }
             PaletteAction::MusicPause => {
                 if let Some(p) = self.music.as_ref() {
                     match p.pause() {
@@ -3805,6 +3847,9 @@ impl App {
                 } else {
                     path.to_string()
                 };
+                if path.eq_ignore_ascii_case("screen") || path.eq_ignore_ascii_case("current") {
+                    return self.ocr_current_screen();
+                }
                 match super::ocr::recognize_file(std::path::Path::new(&path)) {
                     Ok(text) if text.trim().is_empty() => "(no text found)".to_string(),
                     Ok(text) => text,
