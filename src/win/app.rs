@@ -35,7 +35,7 @@ use super::grabbers::CaptureTarget;
 use super::hotkeys::{
     HOTKEY_AREA, HOTKEY_PALETTE, HOTKEY_PAUSE, HOTKEY_RECORD, HOTKEY_SHOT, Hotkeys,
 };
-use super::log::{Log, home_dir};
+use super::log::{Log, home_dir, session_dir};
 use super::music::{Player as MusicPlayer, Track};
 use super::native::{
     Rect, format_recording_stem, format_still_stem, open_shell, pick_folder, put_file_on_clipboard,
@@ -143,6 +143,7 @@ pub enum AppEvent {
     UpdateChecked(Option<Update>, Option<String>),
     UpdateInstalled(Result<(), (bool, String)>),
     UpdateCleanDone,
+    ReplayDone(Result<PathBuf, String>),
     Control {
         line: String,
         reply: Sender<String>,
@@ -303,6 +304,7 @@ pub struct App {
     last_screenshot: Option<PathBuf>,
     music: Option<MusicPlayer>,
     music_tick: u64,
+    replay_mode: bool,
     notice: Option<Notice>,
     picker_open: bool,
 
@@ -462,6 +464,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         last_screenshot: None,
         music: None,
         music_tick: 0,
+        replay_mode: false,
         notice: None,
         picker_open: false,
         update: None,
@@ -1199,6 +1202,8 @@ impl App {
         };
         let result = rec.try_take_finished();
         let was_live = self.rec_live;
+        let was_replay = self.replay_mode;
+        self.replay_mode = false;
         self.phase = RecPhase::Idle;
         self.paused = false;
         self.rec_live = false;
@@ -1208,7 +1213,14 @@ impl App {
         self.invalidate();
         match result {
             Some(Ok(take)) => {
-                if take.streamed {
+                if was_replay {
+                    if !take.master.as_os_str().is_empty() {
+                        let _ = fs::remove_file(&take.master);
+                    }
+                    if !self.quit_requested {
+                        self.set_notice("Replay buffer stopped.", false);
+                    }
+                } else if take.streamed {
                     self.finish_stream(take);
                 } else {
                     let fmt = self.rec_format;
@@ -2722,6 +2734,130 @@ impl App {
     }
 
     /// Handles `!scene …` commands: select, add, remove, or add a source layer.
+    /// Rolling instant replay: `!replay start`, `!replay [seconds]` saves the last N seconds, `!replay stop`.
+    fn replay_command(&mut self, rest: &str) -> String {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let cmd = tokens
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match cmd.as_str() {
+            "stop" | "off" => {
+                if self.replay_mode
+                    && matches!(self.phase, RecPhase::Starting | RecPhase::Recording)
+                {
+                    self.stop_recording();
+                    "Replay buffer stopped.".to_string()
+                } else {
+                    "Replay buffer is not running.".to_string()
+                }
+            }
+            "status" => {
+                if self.replay_mode && self.phase == RecPhase::Recording {
+                    let secs = self
+                        .rec
+                        .as_ref()
+                        .map(|r| r.elapsed().as_secs())
+                        .unwrap_or(0);
+                    format!(
+                        "Replay buffer running ({}, {}s buffered). Use !replay <seconds> to save or !replay stop.",
+                        self.settings.format, secs
+                    )
+                } else {
+                    "Replay buffer is not running. Start it with !replay start.".to_string()
+                }
+            }
+            _ => {
+                if !self.replay_mode || self.phase != RecPhase::Recording {
+                    // Start a continuous background recording (Matroska master) that never exports on stop.
+                    if self.phase != RecPhase::Idle || self.picker_open || self.countdown.is_some()
+                    {
+                        return "Error: finish the current recording or stream before starting the replay buffer.".to_string();
+                    }
+                    if self.rec_live {
+                        return "Error: stop streaming first.".to_string();
+                    }
+                    if let Err(e) = self.base_spec() {
+                        return format!("Error: {e}");
+                    }
+                    let mut spec = self.base_spec().unwrap();
+                    spec.format = Format::get("mkv");
+                    spec.countdown = 0;
+                    spec.duration = None;
+                    spec.out_size = None;
+                    spec.stream = None;
+                    spec.scene = None;
+                    self.replay_mode = true;
+                    self.start_with_spec(spec);
+                    return "Replay buffer started in the background. Use !replay <seconds> to save the last moments (e.g. !replay 30) or !replay stop to discard.".to_string();
+                }
+                let secs = if cmd.is_empty() {
+                    30.0
+                } else {
+                    match cmd.trim_end_matches('s').parse::<f64>() {
+                        Ok(v) if (1.0..=3600.0).contains(&v) => v,
+                        _ => {
+                            return "Error: usage: !replay [seconds] | start | stop | status"
+                                .to_string();
+                        }
+                    }
+                };
+                let Some(rec) = self.rec.as_ref() else {
+                    return "Replay buffer is not ready yet.".to_string();
+                };
+                let Some(master) = rec.master_path() else {
+                    return "Replay buffer is still starting. Try again in a moment.".to_string();
+                };
+                let _ = fs::create_dir_all(session_dir());
+                let snapshot = session_dir().join(format!(
+                    "replay-{}.nut",
+                    super::native::format_session_stamp()
+                ));
+                if let Err(e) = fs::copy(&master, &snapshot) {
+                    return format!("Error: could not snapshot the replay buffer: {e}");
+                }
+                let folder = PathBuf::from(&self.settings.folder);
+                let _ = fs::create_dir_all(&folder);
+                let stem = format_still_stem("Replay");
+                let output = screenshot::unique_output(&folder, &stem, ".mkv");
+                let args = crate::core::formats::FfmpegArgs::clip(
+                    &snapshot.to_string_lossy(),
+                    &output.to_string_lossy(),
+                    secs,
+                );
+                let mut child = match Ffmpeg::start(&args, false) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = fs::remove_file(&snapshot);
+                        return format!("Error: {e}");
+                    }
+                };
+                let mut err = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = stderr.read_to_string(&mut err);
+                }
+                let status = child.wait();
+                let _ = fs::remove_file(&snapshot);
+                match status {
+                    Ok(st) if st.success() => {
+                        let name = output
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.add_recent(output);
+                        format!("Saved replay clip: {name} (last {}s)", secs.round() as u32)
+                    }
+                    Ok(_) => format!(
+                        "Error: replay export failed: {}",
+                        Ffmpeg::last_line(&err).unwrap_or_else(|| "ffmpeg error".to_string())
+                    ),
+                    Err(e) => format!("Error: {e}"),
+                }
+            }
+        }
+    }
+
     /// Saves the last few seconds of the latest recording (or a given file) as a new clip.
     fn clip_command(&mut self, rest: &str) -> String {
         let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -3486,6 +3622,17 @@ impl App {
                 }
             }
             AppEvent::UpdateCleanDone => {}
+            AppEvent::ReplayDone(res) => match res {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.add_recent(path);
+                    self.set_notice(format!("Saved replay clip: {name}"), false);
+                }
+                Err(e) => self.set_notice(format!("Replay failed: {e}"), true),
+            },
             AppEvent::Control { line, reply } => {
                 let out = self.handle_control(&line);
                 let _ = reply.send(out);
@@ -3566,6 +3713,9 @@ impl App {
         }
         if trimmed.starts_with('!') {
             let low = trimmed.to_ascii_lowercase();
+            if low == "!replay" || low.starts_with("!replay ") {
+                return self.replay_command(trimmed[7..].trim());
+            }
             if low == "!clip" || low.starts_with("!clip ") {
                 return self.clip_command(trimmed[5..].trim());
             }

@@ -164,6 +164,7 @@ pub struct Recorder {
     paused: Arc<AtomicBool>,
     has_sound: bool,
     sounds: Arc<Mutex<(Option<AudioInput>, Option<AudioInput>)>>,
+    master_slot: Arc<Mutex<Option<PathBuf>>>,
     started_rx: Mutex<Option<mpsc::Receiver<Result<(), String>>>>,
     finished_rx: Mutex<Option<mpsc::Receiver<Result<Take, String>>>>,
     worker: Option<JoinHandle<()>>,
@@ -184,6 +185,8 @@ impl Recorder {
         let stopping_w = Arc::clone(&stopping);
         let paused_w = Arc::clone(&paused);
         let sounds_w = Arc::clone(&sounds);
+        let master_slot = Arc::new(Mutex::new(None::<PathBuf>));
+        let master_slot_w = Arc::clone(&master_slot);
 
         let worker = thread::Builder::new()
             .name("taketwo-recorder".to_string())
@@ -210,10 +213,15 @@ impl Recorder {
             paused,
             has_sound,
             sounds,
+            master_slot,
             started_rx: Mutex::new(Some(started_rx)),
             finished_rx: Mutex::new(Some(finished_rx)),
             worker: Some(worker),
         }
+    }
+
+    pub fn master_path(&self) -> Option<PathBuf> {
+        self.master_slot.lock().unwrap().clone()
     }
 
     pub fn stop(&self) {

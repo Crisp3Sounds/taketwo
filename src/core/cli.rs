@@ -176,6 +176,14 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             }
         }
         "area" => Ok(Cli::Send("area".to_string())),
+        "replay" => {
+            let line = if rest.is_empty() {
+                "!replay".to_string()
+            } else {
+                format!("!replay {}", rest.join(" "))
+            };
+            Ok(Cli::Send(line))
+        }
         "ocr" => {
             if rest.is_empty() {
                 Err("Usage: taketwo-cli.exe ocr <image path>".to_string())
