@@ -1,6 +1,6 @@
 [package]
 name = "taketwo"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "A simple screen recorder for Windows 10 and Windows 11"

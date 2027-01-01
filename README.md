@@ -18,7 +18,13 @@
 
 Taketwo is a native Rust app for **64-bit Windows 10 (version 2004 or later) and Windows 11**. Capture a single window for a tutorial, combine sources into a scene, or keep the app in the system tray and control it with global shortcuts.
 
-This guide covers the `rust-1.3` branch. Published builds may have a different feature set.
+## Settings
+
+While idle, click **Settings** at the bottom of the window. Choose **Recording**, **Audio**, or **Streaming**. Changes save automatically. Click **Done** or press **Esc** to return.
+
+To set a stream key, open **Streaming**, click **Add key** or **Replace key**, paste with **Ctrl+V**, and press **Enter**. The key stays masked. **Ctrl+A** selects just the value in the key prompt.
+
+In the command palette, click or drag to select text, use the mouse wheel to browse results, and click a result to run it.
 
 ## First recording
 

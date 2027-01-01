@@ -1,4 +1,4 @@
-TAKETWO 1.4.0
+TAKETWO 1.4.1
 A simple screen recorder for Windows 10 (version 2004 or later) and Windows 11, 64-bit.
 
 Run Taketwo.exe. Nothing to install.

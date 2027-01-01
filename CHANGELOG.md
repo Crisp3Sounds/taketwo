@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1 - 2026-12-31
+
+### Fixed
+
+- Paste and replace stream keys with Ctrl+V while keeping the key masked.
+- Select and edit palette text with the mouse or keyboard and scroll through all results.
+
+### Added
+
+- Open Settings from the main window to configure recording, audio and streaming.
+
 ## 1.4.0 — 2026-12-31
 
 ### Added
