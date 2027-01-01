@@ -109,6 +109,61 @@ Run the unit tests with:
 cargo test --lib
 ```
 
+## Scenes, audio, OCR, music and profiles
+
+Scenes live in `%LOCALAPPDATA%\Taketwo\scenes.json` and are managed with bangs (palette or `taketwo-cli.exe bang "…"`):
+
+```powershell
+!scenes                                          # list scenes
+!scene Gameplay                                  # select the active scene (also shows the Scene tab)
+!scene add Gameplay 1920 1080                    # create a scene with an optional canvas size
+!scene remove Gameplay
+!scene source Gameplay color   0 0 1920 1080 101528
+!scene source Gameplay image   40 40 300 300 "C:\logo.png"
+!scene source Gameplay text    60 60 900 80 48 "LIVE"
+!scene source Gameplay monitor 0 0 1920 1080 1
+!scene source Gameplay area    0 0 640 360 100 100 640 360
+!scene source Gameplay window  x y w h   (source matched by title in the scene model)
+!scene layer Gameplay 2 opacity 0.8 | move 10 20 | resize 640 360 | hide | show | z 5 | remove
+```
+
+- Palette commands: `Scene: <name>`, `Record active scene`, `Scene transition: Fade 220 ms (cycle)` (Fade 150/220/400 or Cut), `Live preview: On/Off`
+- The Scene tab previews the composited scene (colour, PNG images, text, monitor/area/window layers) and the red record button records or streams it with `SceneGrabber` (software compositing; single-source tabs keep the fast WGC path)
+
+**Mixer / microphone**
+- Palette: `PC sound volume`, `Microphone volume` (0–150% cycle), `PC sound offset`, `Microphone offset` (−500…+500 ms), `Microphone cleanup: On/Off`
+- Cleanup chain on the microphone: 80 Hz high-pass → soft noise gate (−45 dBFS) → 4:1 peak compressor/limiter
+
+**OCR (Windows built-in `Windows.Media.Ocr`)**
+```powershell
+taketwo-cli.exe ocr "C:\path\shot.png"   # prints recognised text
+taketwo-cli.exe ocr                      # uses the last screenshot / newest PNG
+```
+Palette: `OCR: read text from last screenshot` copies the text to the clipboard and saves a `.txt` beside the PNG. Needs an OCR language pack installed in Windows.
+
+**OpenSubsonic music**
+```powershell
+taketwo-cli.exe bang "!subsonic https://music.example user password"
+taketwo-cli.exe bang "!music play daft punk"     # search3, queues results, plays the first
+taketwo-cli.exe bang "!music pause"              # resume | next | prev | status
+taketwo-cli.exe bang "!music volume 60"
+```
+Playback uses Windows MediaPlayer and goes to the default output device, so PC-sound capture and streams include it. The password is DPAPI-encrypted in settings. When music is loaded, palette commands for pause/resume/next/prev appear under **Music**.
+
+**Profiles and clips**
+```powershell
+taketwo-cli.exe bang "!profile save Streaming"   # snapshot settings (no secrets or folder)
+taketwo-cli.exe bang "!profile load Streaming"   # restore (blocked while recording/streaming)
+taketwo-cli.exe bang "!profiles"
+taketwo-cli.exe bang "!clip 30"                  # last 30 s of the newest recording, stream copy
+```
+Saved profiles also appear in the palette under **Profiles**.
+
+## Performance notes
+
+- Idle memory stays around 5 MB; recording caps the NV12 frame pool at ~24 MB total (3 frames at 3440×1440), uses a 4 s audio ring buffer and copies a single WGC source straight into the staging texture without a canvas
+- Live preview refreshes at most every 750 ms and only while idle and visible; the software scene compositor is intended for modest resolutions/frame rates (use single-source tabs for 4K60)
+
 ## License
 
 Taketwo is free software under the GNU General Public License, version 3 or later. See `LICENSE.txt`. FFmpeg and other bundled parts are described in `THIRD-PARTY.txt`.
