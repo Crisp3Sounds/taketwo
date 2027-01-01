@@ -302,6 +302,7 @@ pub struct App {
     recent: Vec<RecentItem>,
     last_screenshot: Option<PathBuf>,
     music: Option<MusicPlayer>,
+    music_tick: u64,
     notice: Option<Notice>,
     picker_open: bool,
 
@@ -460,6 +461,7 @@ pub fn run(startup_notice: Option<&str>, start_hidden: bool) -> Result<(), Strin
         recent: Vec::new(),
         last_screenshot: None,
         music: None,
+        music_tick: 0,
         notice: None,
         picker_open: false,
         update: None,
@@ -4107,6 +4109,16 @@ impl App {
             self.update_bar();
         } else if self.phase == RecPhase::Stopping {
             self.update_bar();
+        }
+        if self.music.is_some() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if now != self.music_tick {
+                self.music_tick = now;
+                need_main = true;
+            }
         }
         if let Some(job) = &self.export {
             let p = job.progress.load(Ordering::Relaxed);
